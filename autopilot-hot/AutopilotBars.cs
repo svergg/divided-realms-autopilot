@@ -47,6 +47,7 @@ namespace DOL.GS.Autopilot
 
         public static void Stop() { _timer?.Stop(); _timer = null; }
 
+        private static readonly HashSet<string> Left = new(StringComparer.OrdinalIgnoreCase);
         private static int _tick;
         private static int Tick(ECSGameTimer t)
         {
@@ -54,6 +55,11 @@ namespace DOL.GS.Autopilot
             {
                 if (!Enabled) return 5000;
                 var online = ClientService.Instance.GetClients().Where(c => c?.Player != null).Select(c => c.Player).ToList();
+                // At the character list the server still holds the character that just left; it is out of the world, so its file is free.
+                foreach (var gone in online.Where(p => p.ObjectState == GameObject.eObjectState.Deleted && Left.Add(p.Name)))
+                    try { Remember(gone); } catch (Exception e) { AutopilotSession.LogEvent(gone.Name, "Hotbars could not be worked out: " + e.Message); }
+                online.RemoveAll(p => p.ObjectState == GameObject.eObjectState.Deleted);
+                foreach (var p in online) Left.Remove(p.Name);
                 if (_tick++ % 12 == 0) foreach (var p in online.Where(p => p.ObjectState == GameObject.eObjectState.Active)) Remember(p);
                 foreach (var p in online) Done.TryRemove(p.Name, out _);
                 foreach (var (name, plan) in Plans)
@@ -68,9 +74,21 @@ namespace DOL.GS.Autopilot
             // The client's own view of the spellbook: the server keeps extra "(Live)" lines that the client sees merged.
             var lists = StormforgedRules.ClientSpellLines(p.GetAllUsableListSpells(true));
             var all = new List<(Spell s, string line, string slot)>();
+            // Hybrid classes (Heretic, Cleric, Friar, ...): the client shows one group per specialization, before the champion lists.
+            var groups = new List<string>();
+            var next = new Dictionary<string, int>();
+            foreach (var (skill, parent) in p.GetAllUsableSkills())
+            {
+                if (skill is not Spell hs || parent is not SpellLine hl || hs.SkillType == eSkillPage.Songs) continue;
+                string spec = hl.Spec ?? "";
+                if (!groups.Contains(spec)) { groups.Add(spec); next[spec] = 0; }
+                int icon = hs.InternalIconID > 0 ? hs.InternalIconID : hs.Icon;
+                all.Add((hs, "hybrid " + hs.Name, $"10,{groups.IndexOf(spec) * 100 + next[spec]++},{hs.Name},{icon}"));
+            }
+            bool hybrid = groups.Count > 0;
             for (int li = 0; li < lists.Count; li++)
                 for (int si = 0; si < lists[li].Item2.Count; si++)
-                    if (lists[li].Item2[si] is Spell sp) all.Add((sp, lists[li].Item1.KeyName, $"10,{li * 100 + si},{sp.Name},{sp.Icon}"));
+                    if (lists[li].Item2[si] is Spell sp) all.Add((sp, lists[li].Item1.KeyName, $"10,{(groups.Count + li) * 100 + si},{sp.Name},{sp.Icon}"));
             static string Kind(Spell s)
             {
                 // Champion and Master Level abilities are all different, not ranks of one spell: each keeps its own slot.
@@ -110,6 +128,7 @@ namespace DOL.GS.Autopilot
                 foreach (var a in from) if (!plan.Fill.Contains(a.slot) && !plan.Fill2.Contains(a.slot)) bar.Add(a.slot);
             }
             var plain = bests.Where(a => TypeOf(a.s) != "MasterLevelAbility").ToList();
+            if (hybrid) AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.ENEMY && a.s.Damage > 0 && a.s.Radius > 0).OrderByDescending(a => a.s.Damage).Take(1));
             AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.ENEMY && a.s.Damage > 0).OrderByDescending(a => a.s.Damage).Take(5));
             AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.ENEMY && TypeOf(a.s) is "Mesmerize" or "Stun" or "SpeedDecrease").Take(3));
             AddTo(plan.Fill, plain.Where(a => TypeOf(a.s).StartsWith("Summon")).Take(3));
@@ -273,6 +292,7 @@ namespace DOL.GS.Autopilot
                 if (!File.Exists(backup)) File.Copy(ini.FullName, backup);                   // the player's own layout, kept once
                 File.WriteAllLines(ini.FullName, lines, System.Text.Encoding.Latin1);
                 ini.Refresh();
+                AutopilotSession.LogEvent(name, $"Hotbars filled in: {string.Join(", ", plan.Fill.Concat(plan.Fill2).Select(f => f.Split(',')[1] + " " + f.Split(',')[2]))}.");
             }
             Done[name] = ini.LastWriteTimeUtc;
         }

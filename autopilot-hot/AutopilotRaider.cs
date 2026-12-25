@@ -45,11 +45,17 @@ namespace DOL.GS.Autopilot
                     + (all.Count > 0 ? $", the highest is level {all.Max(b => b.Level)}." : "."));
                 return;
             }
+            if (val == "rvr-size")
+            {
+                if (int.TryParse(val2, out int many)) AutopilotRvr.Size = Math.Clamp(many, 4, 40);
+                Say(p, $"RvR: {AutopilotRvr.Size} go, with you. /autopilot rvr size 8, 16 or 40");
+                return;
+            }
             switch (val)
             {
                 case "off": Stop(p); Say(p, "Raider off. The character is yours again; fight mode is off too."); return;
                 case "status": Say(p, s == null ? "Raider is off. /autopilot raider on" : "Raider: " + s.RaiderState); return;
-                case "skip": if (s != null) s.RaiderSkip(); else Say(p, "Raider is off."); return;
+                case "skip": if (s != null && AutopilotRvr.IsMode(s.RaiderMode)) s.WarSkip(); else if (s != null) s.RaiderSkip(); else Say(p, "Raider is off."); return;
                 case "sell": if (s != null) s.RaiderSell(); else Say(p, "Raider is off. /autopilot tc lists your bags."); return;
                 case "trial":
                     if (s == null)
@@ -60,11 +66,11 @@ namespace DOL.GS.Autopilot
                     }
                     s.RaiderTrial(val2);
                     return;
-                case "on": case "bots": case "own": case "trials": case "bosses": case null: case "": break;
+                case "rvr": case "rvr-hunt": case "rvr-all": case "on": case "bots": case "own": case "trials": case "bosses": case null: case "": break;
                 default: Say(p, "/autopilot raider on, bots, own, trials, bosses, trial <number>, trial list, sell, skip, guild <level>, status or off."); return;
             }
             if (p.Level < 50) { Say(p, "Raids need level 50."); return; }
-            Begin(p, val is "bots" or "own" or "trials" or "bosses" ? val : "on");
+            Begin(p, AutopilotRvr.IsMode(val) || val is "bots" or "own" or "trials" or "bosses" ? val : "on");
         }
 
         private static AutopilotSession Begin(GamePlayer p, string mode)
@@ -85,7 +91,7 @@ namespace DOL.GS.Autopilot
                     if (++s.RaiderErrors > 20) { Say(p, "Raider stopped: too many errors. Tell Claude."); Stop(p); return 0; }
                     return 3000;
                 }
-                return 1000;
+                return s.Riding ? 200 : 1000;
             }, 1000);
             Say(p, "Raider on. Hands off the keys and watch. /autopilot raider status says what it is doing, /autopilot raider off gives the character back.");
             AutopilotSession.LogEvent(p.Name, "Raider on, mode: " + mode);
@@ -97,14 +103,14 @@ namespace DOL.GS.Autopilot
         public static void Stop(GamePlayer p)
         {
             if (Timers.TryRemove(p.InternalID, out var t)) t?.Stop();
-            if (On.TryRemove(p.InternalID, out var s)) { s.GuildHome(); AutopilotFight.Stop(p); AutopilotRaid.Stop(p); }
+            if (On.TryRemove(p.InternalID, out var s)) { s.WarStop(); s.GuildHome(); AutopilotFight.Stop(p); AutopilotRaid.Stop(p); }
         }
 
         public static void StopAll()
         {
             AppDomain.CurrentDomain.SetData(Kept, On.Select(x => x.Key + "|" + x.Value.RaiderMode).ToArray());
             foreach (var (_, t) in Timers) t?.Stop();
-            foreach (var (_, s) in On) s.GuildHome();
+            foreach (var (_, s) in On) { s.WarStop(); s.GuildHome(); }
             Timers.Clear(); On.Clear();
         }
 
@@ -188,6 +194,7 @@ namespace DOL.GS.Autopilot
             if (!AutopilotFight.IsOn(_p)) AutopilotFight.Command(_p, "on", null);
             if (_p.IsSitting && _p.InCombat) _p.Sit(false);
 
+            if (AutopilotRvr.IsMode(RaiderMode)) { RvrStep(); return; }
             bool guest = _p.Group != null && _p.Group.Leader != _p;
             if (guest) { if (_guildParties.Count > 0) GuildHome(); GuestStep(); return; }
             if (_raidId != null)

@@ -81,6 +81,14 @@ namespace DOL.GS.Autopilot
             _lastCastId = 0;
             return true;
         }
+        /// <summary>Remembers that the cast really started, and lets go of a held spell once its monster is dead.</summary>
+        private void WhileCasting()
+        {
+            if (Environment.TickCount64 - _lastCastAt > 200) _lastCastSeen = true;
+            var c = _p.castingComponent;
+            if (c.IsFocusChanneling && c.SpellHandler is SpellHandler h && h.Spell.IsHarmful && (h.Target == null || !h.Target.IsAlive || h.Target.ObjectState != GameObject.eObjectState.Active))
+                h.CancelFocusSpells();
+        }
         private double _lastCastLength = 2000;
         private bool _lastCastSeen;      // seen casting for a while, so it did start (an interrupted spell isn't a refused one)
         private void NoteCast(Spell s)
@@ -221,9 +229,12 @@ namespace DOL.GS.Autopilot
             if (!dryRun && !LastCastSettled()) return null;
             // Casters without a pet hunt with fight mode's own choice: the most damage per second. The list below is made for a
             // Bonedancer and had a Warlock tap life with a level 3 spell whenever she was hurt (12/25).
-            if (pet == null && !dryRun && _p.CharacterClass?.ID != (int)eCharacterClass.Animist && _p.CharacterClass?.ClassType == eClassType.ListCaster && !MeleeClass())
+            if (pet == null && !dryRun && _p.CharacterClass?.ID != (int)eCharacterClass.Animist && (_p.CharacterClass?.ClassType == eClassType.ListCaster || IsHeretic) && !MeleeClass())
             {
                 if (_p.TargetObject != t) { _p.TargetObject = t; _p.Out.SendChangeTarget(t); }
+                // A Heretic's fire grows for as long as it is held on the same monster.
+                if (_p.castingComponent.IsFocusChanneling && _p.castingComponent.SpellHandler?.Target == t && t.IsAlive) return null;
+                if (_fightLogged != t || Environment.TickCount64 - _meterStart > 60000) MeterOn(t);   // also tells whether the spells land
                 _p.TargetInView = true;
                 _lastFightSpell = null;
                 CasterStep(t);
@@ -296,9 +307,12 @@ namespace DOL.GS.Autopilot
             return null;
         }
 
+        private bool IsHeretic => _p.CharacterClass?.ID == (int)eCharacterClass.Heretic;
+
         /// <summary>Tanks always fight in melee; hybrids too (and cast when they have the power); casters only without damage spells.</summary>
         private bool MeleeClass()
         {
+            if (IsHeretic && UsableSpells().Any(x => x.spell.SpellType == eSpellType.RampingDamageFocus)) return false;   // a hybrid on paper, a caster in play
             var type = _p.CharacterClass?.ClassType ?? eClassType.ListCaster;
             if (type == eClassType.PureTank || type == eClassType.Hybrid) return true;
             return !UsableSpells().Any(x => x.spell.Target == eSpellTarget.ENEMY && x.spell.Damage > 0);

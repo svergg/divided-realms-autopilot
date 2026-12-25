@@ -60,30 +60,30 @@ namespace DOL.GS.Autopilot
                 Say(p, "Stopped calling companions. /disband closes the raid.");
                 return;
             }
-            int size = val == "80" ? 80 : 40;
+            int size = val == "80" ? 80 : val == "8" ? 8 : 40;
             if (p.Level < 50) { Say(p, "Raids need level 50."); return; }
             if (!p.IsAlive || p.InCombat) { Say(p, "Not while you are dead or fighting."); return; }
             Stop(p);
-            new CompanionRaidCommand().OnCommand(p.Client, new[] { "&raid", size.ToString() });
-            if (p.Group == null || p.Group.MaximumMemberCount < size)
+            if (size > 8) new CompanionRaidCommand().OnCommand(p.Client, new[] { "&raid", size.ToString() });
+            if (size > 8 && (p.Group == null || p.Group.MaximumMemberCount < size))
             {
                 Say(p, "The raid did not open. Type /disband, then try again.");
                 return;
             }
             string[] party = Party(p.Realm);
-            int misses = 0, last = p.Group.MemberCount;
+            int misses = 0, last = p.Group?.MemberCount ?? 1;
             Say(p, $"Calling {size - last} companions, about one a second. Stay here. /autopilot raid stop to end it.");
             Filling[p.InternalID] = new ECSGameTimer(p, timer =>
             {
                 try
                 {
                     var group = p.Group;
-                    if (p.Client == null || group == null || p.ObjectState != GameObject.eObjectState.Active) { Filling.TryRemove(p.InternalID, out _); return 0; }
+                    if (p.Client == null || group == null && size > 8 || p.ObjectState != GameObject.eObjectState.Active) { Filling.TryRemove(p.InternalID, out _); return 0; }
                     if (p.InCombat || !p.IsAlive) return 3000;
-                    int have = group.MemberCount;
+                    int have = group?.MemberCount ?? 1;
                     if (have >= size)
                     {
-                        Say(p, $"The raid is ready: {have} with you.");
+                        Say(p, $"Ready: {have} with you.");
                         Filling.TryRemove(p.InternalID, out _);
                         return 0;
                     }

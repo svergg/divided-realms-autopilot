@@ -83,6 +83,7 @@ namespace DOL.GS.Autopilot
             if (!Running) return;
             Running = false;
             _timer.Stop();
+            MeterOff();
             EndWaves();
             StopCrews("autopilot off");
             Dismount();
@@ -203,7 +204,7 @@ namespace DOL.GS.Autopilot
         private long _zoningSince;
         private long _nextOffMapNote;     // set while the person wants to stay in a house area (not used by default)
 
-        private short TravelSpeed(float distance) => (short)Math.Max(300, (int)_p.MaxSpeedBase); // the horse keeps to your run speed
+        private short TravelSpeed(float distance) => (short)Math.Max(_warRide ? 600 : 300, (int)_p.MaxSpeedBase); // the horse keeps to your run speed
 
         /// <summary>Owner: "get rid of the horse". Without it, trips are hops: the player and the whole group move together.</summary>
         public static bool HorseOn = false;
@@ -236,14 +237,16 @@ namespace DOL.GS.Autopilot
             // Owner 15:52: "get rid of the pony he won't need it anymore" - no horse while the power group camps.
             
             if (_steed != null && _p.Steed == _steed) return true;
-            if (_p.IsSwimming) { SwimHop(); return false; } // a horse can't swim
+            if (_p.IsSwimming && !_warRide) { SwimHop(); return false; } // a horse can't swim
+            // On the way to war it does: the sea between the realms is part of the way (12/25). It starts at the surface.
+            float z = _p.IsSwimming && SafeDestination(Pos(_p)) is { } top && top.Z > _p.Z ? top.Z : _p.Z;
             if (_p.IsSitting) _p.Sit(false);
             var steed = new GameTaxi
             {
                 Name = _p.Name + "'s horse",
                 Realm = _p.Realm,
                 CurrentRegionID = _p.CurrentRegionID,
-                X = _p.X, Y = _p.Y, Z = _p.Z,
+                X = _p.X, Y = _p.Y, Z = (int)z,
                 Heading = _p.Heading,
                 Model = GameTaxi.RideableModel(449),
                 Flags = GameNPC.eFlags.PEACE | GameNPC.eFlags.CANTTARGET,
@@ -394,6 +397,29 @@ namespace DOL.GS.Autopilot
             return true;
         }
 
+        /// <summary>A long winding way comes from the pathfinder in pieces, each ending where the search stopped; the realm's bots
+        /// chain them the same way. Null when the pieces go in circles or stop short.</summary>
+        private List<Vector3> ChainRoute(Vector3 start, Vector3 dest)
+        {
+            var zone = _p.CurrentRegion?.GetZone((int)start.X, (int)start.Y);
+            var nav = PathfindingProvider.Instance;
+            if (zone == null || zone != _p.CurrentRegion.GetZone((int)dest.X, (int)dest.Y) || !nav.IsAvailable || !nav.HasNavmesh(zone)) return null;
+            var all = new List<Vector3>();
+            var ends = new List<Vector3> { start };
+            var nodes = new WrappedPathfindingNode[512];
+            for (int piece = 0; piece < 16; piece++)
+            {
+                var res = nav.GetPathStraight(zone, ends[^1], dest, nav.DefaultFilters, nodes);
+                if (res.NodeCount < 1 || res.NodeCount > nodes.Length || res.Status != PathfindingStatus.PathFound && res.Status != PathfindingStatus.PartialPathFound) return null;
+                for (int i = 0; i < res.NodeCount; i++) all.Add(nodes[i].Position);
+                var last = nodes[res.NodeCount - 1].Position;
+                if (Vector3.Distance(last, dest) <= 60) return all;
+                if (res.Status == PathfindingStatus.PathFound || ends.Any(e => Vector3.Distance(e, last) < 1)) return null;
+                ends.Add(last);
+            }
+            return null;
+        }
+
         private long _nextSwimHop;
         private Vector3? _swimGoal;
 
@@ -498,13 +524,14 @@ namespace DOL.GS.Autopilot
                     lead = new List<Vector3> { onMap.Value };
                     lead.AddRange(PlanRoute(onMap.Value, dest));
                 }
+                else if (_warRide && ChainRoute(onMap ?? Pos(_p), dest) is { } chain) lead = chain;
                 else
                 {
                     NoRoute(dest, noRide);
                     return false;
                 }
             }
-            if (!HorseOn) return HopTo(dest);
+            if (!HorseOn && !_warRide) return HopTo(dest);
             if (!Mount()) return false;
             _travelDest = dest;
             _travelStarted = Environment.TickCount64;
@@ -651,7 +678,7 @@ namespace DOL.GS.Autopilot
                     if (TrySummonMinion(cmd)) { State = "summoning minion"; return; }
                 }
             }
-            if (_p.IsCasting) return;
+            if (_p.IsCasting) { WhileCasting(); return; }
 
             // 1c. Assist: whatever the commander (or a subpet or groupmate) is fighting, we fight too, straight away:
             // no sitting down, no riding off to a quest while the pet is in a fight.
@@ -872,7 +899,8 @@ namespace DOL.GS.Autopilot
             || (o is GameLiving gl && _p.Group != null && _p.Group.IsInTheGroup(gl));
 
         private bool Hostile(GameNPC npc) =>
-            npc != null && npc.IsAlive && npc.ObjectState == GameObject.eObjectState.Active && npc.Realm == eRealm.None
+            npc != null && npc.IsAlive && npc.ObjectState == GameObject.eObjectState.Active
+            && (npc.Realm == eRealm.None || npc.Realm != _p.Realm && DOL.GS.ServerRules.HybridCoopRules.IsWarLocation(_p) && AutopilotFight.IsOn(_p))   // the enemy realms, in the frontiers
             && !IsMine(npc) && GameServer.ServerRules.IsAllowedToAttack(_p, npc, true);
 
         private bool IsBeingFought(GameLiving t, GameLiving pet) =>
@@ -972,6 +1000,9 @@ namespace DOL.GS.Autopilot
                 foreach (var (line, skills) in _p.GetAllUsableListSpells(true))
                     foreach (var s in skills)
                         if (s is Spell sp) list.Add((sp, line));
+                // Heretics, Paladins, Friars and other hybrids have no spell book: their spells are among the skills, beside the styles.
+                foreach (var (skill, from) in _p.GetAllUsableSkills())
+                    if (skill is Spell own && from is SpellLine ownLine && !list.Any(x => x.Item1.ID == own.ID)) list.Add((own, ownLine));
                 SpellsOf.AddOrUpdate(_p, new KeptSpells { at = now, list = list });
                 return list;
             }
@@ -1108,6 +1139,10 @@ namespace DOL.GS.Commands
                 case "fight":
                     if (current != null && current.Running) current.Stop("fight mode takes over.");
                     AutopilotFight.Command(p, val, args.Length > 3 ? args[3].ToLowerInvariant() : null);
+                    break;
+                case "rvr":
+                    if (current != null && current.Running) current.Stop("going to war.");
+                    AutopilotRaider.Command(p, val is null or "" or "on" or "keeps" ? "rvr" : val is "hunt" or "all" or "size" ? "rvr-" + val : val is "off" or "skip" or "status" ? val : "help", args.Length > 3 ? args[3].ToLowerInvariant() : null);
                     break;
                 case "raider":
                     if (current != null && current.Running) current.Stop("the raider takes over.");

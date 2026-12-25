@@ -24,6 +24,7 @@ namespace DOL.GS.Autopilot
             AutopilotRegen.Start();
             AutopilotToons.Start();
             AutopilotRaider.Resume();
+            AutopilotRvr.StartByFile();
             var again = new HashSet<string>(resume ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
             foreach (var client in ClientService.Instance.GetClients())
             {
