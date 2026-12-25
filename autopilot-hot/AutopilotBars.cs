@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using DOL.Events;
+using DOL.GS.Styles;
 
 namespace DOL.GS.Autopilot
 {
@@ -131,13 +132,62 @@ namespace DOL.GS.Autopilot
             if (hybrid) AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.ENEMY && a.s.Damage > 0 && a.s.Radius > 0).OrderByDescending(a => a.s.Damage).Take(1));
             AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.ENEMY && a.s.Damage > 0).OrderByDescending(a => a.s.Damage).Take(5));
             AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.ENEMY && TypeOf(a.s) is "Mesmerize" or "Stun" or "SpeedDecrease").Take(3));
+            // A Valkyrie's strikes go out in a cone in front of her.
+            AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.CONE && TypeOf(a.s) is "DirectDamage" or "FrontalPulseConeDD").OrderByDescending(a => a.s.Damage).Take(2));
+            AddTo(plan.Fill, plain.Where(a => a.s.Target == eSpellTarget.CONE && TypeOf(a.s) is "SpeedDecrease").Take(1));
             AddTo(plan.Fill, plain.Where(a => TypeOf(a.s).StartsWith("Summon")).Take(3));
+            if (p.CharacterClass?.ClassType is eClassType.PureTank or eClassType.Hybrid && p.CharacterClass.ID != (int)eCharacterClass.Heretic) plan.Fill.AddRange(Styles(p));
             AddTo(plan.Fill, bests.Where(a => ChampionAttacks.Contains(a.s.Name)));
-            AddTo(plan.Fill2, plain.Where(a => a.s.Target != eSpellTarget.ENEMY && TypeOf(a.s) is "Heal" or "HealOverTime").Take(3));
+            AddTo(plan.Fill2, plain.Where(a => a.s.Target != eSpellTarget.ENEMY && TypeOf(a.s) is "Heal" or "HealOverTime").OrderByDescending(a => hybrid ? a.s.Level : 0).Take(3));
+            AddTo(plan.Fill2, plain.Where(a => TypeOf(a.s) is "OffensiveProc" or "MagicAblativeArmor" && a.s.Target != eSpellTarget.ENEMY));
+            if (hybrid) AddTo(plan.Fill2, plain.Where(a => TypeOf(a.s) is "Resurrect").OrderByDescending(a => a.s.Level).Take(1));
             AddTo(plan.Fill2, bests.Where(a => ChampionHelp.Contains(a.s.Name)));
             AddTo(plan.Fill2, plain.Where(a => a.s.Target != eSpellTarget.ENEMY && (TypeOf(a.s).EndsWith("Buff") || TypeOf(a.s).EndsWith("AblativeArmor")
                 || TypeOf(a.s).StartsWith("Cure") || TypeOf(a.s) is "Bladeturn" or "DamageShield" or "SpeedEnhancement" or "Resurrect")));
             return plan;
+        }
+
+        /// <summary>The fighting styles of the best trained weapon: the best one that always works, then the strongest ones, each
+        /// behind the style it follows. The client counts the styles per specialization, in the order the server sends them.</summary>
+        private static List<string> Styles(GamePlayer p)
+        {
+            var groups = new List<string>();
+            var slot = new Dictionary<int, string>();
+            var next = new Dictionary<string, int>();
+            var known = p.GetAllUsableSkills().Select(e => e.Item1).OfType<Style>().ToList();
+            foreach (var s in known)
+            {
+                if (!groups.Contains(s.Spec)) { groups.Add(s.Spec); next[s.Spec] = 0; }
+                slot[s.ID] = $"35,{groups.IndexOf(s.Spec) * 100 + next[s.Spec]++},{s.Name},{StyleIcon(s.Icon)}";
+            }
+            string weapon = groups.Where(g => g != Specs.Shields).OrderByDescending(g => p.GetBaseSpecLevel(g)).FirstOrDefault();
+            if (weapon == null) return new();
+            var mine = known.Where(s => s.Spec == weapon && !s.StealthRequirement).ToList();
+            var picked = new List<Style>();
+            var always = mine.Where(s => s.OpeningRequirementType == Style.eOpening.Offensive && s.AttackResultRequirement == Style.eAttackResultRequirement.Any)
+                .OrderByDescending(s => s.GrowthRate).FirstOrDefault();
+            if (always != null) picked.Add(always);
+            foreach (var s in mine.OrderByDescending(s => s.SpecLevelRequirement))
+            {
+                var before = s.OpeningRequirementType == Style.eOpening.Offensive && s.AttackResultRequirement == Style.eAttackResultRequirement.Style
+                    ? mine.FirstOrDefault(b => b.ID == s.OpeningRequirementValue) : null;
+                if (before != null && !picked.Contains(before)) picked.Add(before);
+                if (!picked.Contains(s)) picked.Add(s);
+                if (picked.Count >= 6) break;
+            }
+            return picked.Take(6).Select(s => slot[s.ID]).ToList();
+        }
+
+        private static Dictionary<int, string> _styleIcons;
+        private static string StyleIcon(int icon)
+        {
+            if (_styleIcons == null)
+            {
+                _styleIcons = new();
+                var f = Path.Combine(PlanDir, "style-icons.tsv");
+                if (File.Exists(f)) foreach (var l in File.ReadAllLines(f)) { var x = l.Split('\t'); if (x.Length == 2 && int.TryParse(x[0], out int k)) _styleIcons[k] = x[1]; }
+            }
+            return _styleIcons.TryGetValue(icon, out var picture) ? picture : icon.ToString();
         }
 
         private static readonly HashSet<string> ChampionAttacks = new() { "Spear of Lugh", "Wings of the Morrigan", "Smite", "Excalibur", "Frostbite Hurl", "Ragnarok" };
@@ -220,6 +270,7 @@ namespace DOL.GS.Autopilot
         private static Dictionary<string, string> _icons;
         private static string Classic(string slot)
         {
+            if (slot.StartsWith("35,")) return slot;                                          // a style has its picture already
             if (_icons == null)
             {
                 _icons = new();
@@ -251,8 +302,11 @@ namespace DOL.GS.Autopilot
                 if (eq < 0) continue;
                 if (section == "[quickbar]" && int.TryParse(lines[i].Substring(7, eq - 7), out int n)) taken.Add(n);
                 var x = lines[i].Substring(eq + 1).Split(',');
+                if (x.Length >= 4 && x[0] == "35") onBars.Add(x[2]);
                 if (x.Length < 4 || x[0] != "10") continue;                                  // only list spells
-                if (plan.Slot.TryGetValue(x[2], out var better))
+                // A rank she no longer has (made level 50 in one go): the client presses whatever stands at that number now.
+                if (!plan.Slot.TryGetValue(x[2], out var better)) better = plan.Slot.Values.FirstOrDefault(v => v.StartsWith($"10,{x[1]},"));
+                if (better != null)
                 {
                     onBars.Add(better.Split(',')[2]);
                     string line = lines[i].Substring(0, eq + 1) + Classic(better);

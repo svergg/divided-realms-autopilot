@@ -249,7 +249,12 @@ namespace DOL.GS.Autopilot
                 return;
             }
 
-            if (MeleeClass()) { if (_p.IsWithinRadius(t, 250)) Melee(); return; }
+            if (MeleeClass())
+            {
+                if (_p.IsWithinRadius(t, 250)) Melee();
+                if (_p.TargetInView && !_p.IsCasting && now >= _fightNextCast) InstantStrike(t, _p.GetDistanceTo(t));
+                return;
+            }
             if (_p.IsMoving || !Settled)
             {
                 // On the move only the instant strike can be cast; the rest goes on as soon as you stand still.
@@ -278,6 +283,15 @@ namespace DOL.GS.Autopilot
         /// <summary>How many times its first hit a growing spell does on average: short on small monsters, near its cap on big ones.</summary>
         private static double Growth(Spell s, GameNPC t) => !IsRamping(s) ? 1
             : 1 + (t.MaxHealth > 20000 ? s.AmnesiaChance * 0.8 : Math.Min(s.AmnesiaChance, s.LifeDrainReturn * 1.5)) / 100.0;
+
+        /// <summary>A fighter's instant damage spells between the swings (a Valkyrie's Odin's Ram and Valhalla's Rage).</summary>
+        private void InstantStrike(GameNPC t, int dist)
+        {
+            foreach (var x in UsableSpells().Where(x => x.spell.SpellType == eSpellType.DirectDamage && x.spell.CastTime == 0 && !x.spell.IsPulsing
+                         && x.spell.Target is eSpellTarget.ENEMY or eSpellTarget.CONE && x.spell.Range >= dist).GroupBy(x => x.spell.Target)
+                         .Select(g => g.OrderByDescending(x => x.spell.Damage).First()).OrderByDescending(x => x.spell.Damage).ToList())
+                if (_p.GetSkillDisabledDuration(x.spell) <= 0 && FightCast(x, t)) return;
+        }
 
         private bool Strike(GameNPC t, int dist)
         {
