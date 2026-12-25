@@ -88,6 +88,7 @@ namespace DOL.GS.Autopilot
                 return 1000;
             }, 1000);
             Say(p, "Raider on. Hands off the keys and watch. /autopilot raider status says what it is doing, /autopilot raider off gives the character back.");
+            AutopilotSession.LogEvent(p.Name, "Raider on, mode: " + mode);
             return s;
         }
 
@@ -302,9 +303,14 @@ namespace DOL.GS.Autopilot
                 case Leg.Fill:
                     // We are at the place already: the raid is called here, never taken through a change of region (SendHome says why).
                     if (_trialAt == null && Gone(_boss)) { Go(Leg.Choose); return; }
+                    if (SmallRaid)
+                    {
+                        if (size >= SmallRaidSize) { AutopilotRaid.Stop(_p); TrimRaid(); Go(Leg.TrialGather); return; }
+                        if (LegSeconds > 200 && size >= 8) { AutopilotRaid.Stop(_p); Go(Leg.TrialGather); return; }
+                    }
                     if (size < 32 && LegSeconds < 240)
                     {
-                        RaiderState = $"calling companions, {size} of 40";
+                        RaiderState = $"calling companions, {size} of {(SmallRaid ? SmallRaidSize : 40)}";
                         if (!AutopilotRaid.IsFilling(_p) && !_p.InCombat && now > _nextFill) { _nextFill = now + 20000; _nextBuff = 0; AutopilotRaid.Command(_p, "40"); Status("calling the raid here"); }
                         return;
                     }

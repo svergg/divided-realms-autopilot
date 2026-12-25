@@ -36,6 +36,21 @@ namespace DOL.GS.Autopilot
 
     public sealed partial class AutopilotSession
     {
+        /// <summary>These put their monsters on a fixed list of spots and, for a raid of more than 16, ask for more spots than there are: the
+        /// game's own code fails and the trial is lost (4.9 and 4.10, 12/25). So they are done with 16.</summary>
+        private static readonly HashSet<string> SmallOnly = new() { "3.10", "4.9", "4.10" };
+        private const int SmallRaidSize = 16;
+        private bool SmallRaid => _trialAt != null && SmallOnly.Contains(_trialAt.Definition.Key);
+
+        /// <summary>The last ones who came go home until 16 are left.</summary>
+        private void TrimRaid()
+        {
+            var helpers = Members.OfType<GameBot>().Where(b => b.IsTemporaryGroupHelper && b.Owner == _p).ToList();
+            int extra = Members.Count - SmallRaidSize;
+            foreach (var b in helpers.AsEnumerable().Reverse().Take(Math.Max(0, extra))) b.Delete();
+            if (extra > 0) LogEvent(_p.Name, $"Raider: {extra} companions sent home, {TrialName(_trialAt)} only works with {SmallRaidSize}.");
+        }
+
         private const int Block = 4;                 // this many bosses, then this many trials
         private TrialStarter _trialAt;
         private TrialRun _trial;
