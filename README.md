@@ -12,6 +12,13 @@ by deleting two folders.
 > **For your own offline, single-player server.** It gives your character things a normal player doesn't have (always full power,
 > water breathing, teleports to bosses). Don't use it on a server you share unless everyone there agrees.
 
+<p>
+<img src="images/medusa.jpg" width="49%" alt="Spell effects fill the hall as the message says that Medusa is dead">
+<img src="images/raid.jpg" width="49%" alt="A Warlock in a green cloak with her raid in the Temple of Twilight">
+</p>
+
+*Trial 3.10 on autopilot: Medusa falls, and the raid afterwards.*
+
 ## What you need
 
 - Windows and a working Divided Realms install. Start the game once without the autopilot first.

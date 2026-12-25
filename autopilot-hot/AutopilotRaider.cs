@@ -477,12 +477,13 @@ namespace DOL.GS.Autopilot
             if (t == null || _p.IsCasting || Environment.TickCount64 < _nextJump) return;
             int d = _p.GetDistanceTo(t);
             bool melee = MeleeClass();
-            if (d > (melee ? 180 : 1400))
+            bool roof = Math.Abs(_p.Z - t.Z) > 600;      // on top of the building he is in (see LandingBy)
+            if (d > (melee ? 180 : 1400) || roof)
             {
                 long at = Environment.TickCount64;
                 if (_farFrom != t) { _farFrom = t; _farSince = at; }
                 _nextJump = at + 3500;
-                if (at - _farSince > 5000) { _farSince = at; GetNear(t, melee); }
+                if (at - _farSince > (roof ? 1500 : 5000)) { _farSince = at; GetNear(t, melee); }
                 else StepTowards(t, melee ? 90 : 1200);
                 return;
             }
@@ -519,9 +520,9 @@ namespace DOL.GS.Autopilot
         {
             var to = Pos(t);
             foreach (int r in melee ? new[] { 90 }.AsEnumerable() : new[] { 1100, 800, 500, 300 }.Where(x => x <= most))
-                for (int k = 0; k < 12; k++)
+                for (int k = 0, first = Random.Shared.Next(12); k < 12; k++)
                 {
-                    double a = Math.PI * 2 * k / 12;
+                    double a = Math.PI * 2 * (k + first) / 12;
                     var spot = SafeDestination(to + new System.Numerics.Vector3((float)Math.Cos(a) * r, (float)Math.Sin(a) * r, 0));
                     if (!spot.HasValue) continue;
                     float off = System.Numerics.Vector3.Distance(spot.Value, to);
@@ -538,7 +539,7 @@ namespace DOL.GS.Autopilot
         private void PutAt(float x, float y, float z, GameObject face)
         {
             if (_p.IsSitting) _p.Sit(false);
-            _p.MoveTo(_p.CurrentRegionID, (int)x, (int)y, (int)z + 5, _p.GetHeading(face.X, face.Y));
+            _p.MoveTo(_p.CurrentRegionID, (int)x, (int)y, (int)z + 30, _p.GetHeading(face.X, face.Y));
             _footPos = Pos(_p);
             _settleUntil = Environment.TickCount64 + 700;
         }

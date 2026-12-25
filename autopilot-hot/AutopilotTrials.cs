@@ -43,7 +43,7 @@ namespace DOL.GS.Autopilot
         private int _bossesInRow, _trialsInRow;
         private string _trialMark;
         private long _trialMoved, _nextClick;
-        private Dictionary<string, long> _skipTrial => Remembered("trial");
+        private Dictionary<string, long> _skipTrial => Remembered("trials-2");
 
         /// <summary>What was done or given up lately: kept for as long as the server runs, so an update of the scripts doesn't start over.</summary>
         private Dictionary<string, long> Remembered(string what)
@@ -97,6 +97,29 @@ namespace DOL.GS.Autopilot
 
         private static string TrialName(TrialStarter at) => $"trial {at.Definition.Key} {at.Definition.Name}";
 
+        /// <summary>Where to land beside a starter. Inside the temples the game client sometimes pushes a character that lands a little
+        /// too low up through the roof: right spot, 900 to 2300 too high, outside the building in a green nothing (2.3, 3.6 and 3.9,
+        /// 12/25). So each new try lands a bit higher, then on walkable ground a few steps away.</summary>
+        private System.Numerics.Vector3 LandingBy(GameObject o, int attempt)
+        {
+            var at = Pos(o);
+            if (attempt <= 0) return at + new System.Numerics.Vector3(0, 0, 10);
+            if (attempt == 1) return at + new System.Numerics.Vector3(0, 0, 50);
+            if (attempt == 2) return at + new System.Numerics.Vector3(0, 0, 110);
+            int r = attempt <= 5 ? 160 : 330;
+            for (int k = 0; k < 8; k++)
+            {
+                double a = Math.PI * 2 * (k + attempt * 0.37) / 8;
+                var want = at + new System.Numerics.Vector3((float)Math.Cos(a) * r, (float)Math.Sin(a) * r, 0);
+                var zone = o.CurrentRegion?.GetZone((int)want.X, (int)want.Y);
+                var nav = PathfindingProvider.Instance;
+                if (zone == null || !nav.IsAvailable || !nav.HasNavmesh(zone)) break;
+                var spot = nav.GetClosestPoint(zone, want, 120, 120, 200, nav.DefaultFilters);
+                if (spot.HasValue && Math.Abs(spot.Value.Z - at.Z) < 200) return spot.Value + new System.Numerics.Vector3(0, 0, attempt % 2 == 0 ? 60 : 25);
+            }
+            return at + new System.Numerics.Vector3(0, 0, 80);
+        }
+
         /// <summary>True when a trial was picked and the raid is on its way.</summary>
         private bool PickTrial()
         {
@@ -136,15 +159,16 @@ namespace DOL.GS.Autopilot
                         return;
                     }
                     if (_trialAt.CurrentRegionID != _p.CurrentRegionID && AutopilotRaid.SendHome(_p)) { _legSince = now; _nextJump = now + 4000; return; }
-                    if (_jumps >= 5) { TrialFail("I couldn't get there"); return; }
+                    if (_jumps >= 9) { TrialFail("I couldn't get there"); return; }
                     if (now < _nextJump) return;
-                    _nextJump = now + 8000;
+                    _nextJump = now + (_trialAt.CurrentRegionID == _p.CurrentRegionID ? 4000 : 8000);
                     _jumps++;
                     Order("defensive");
                     Select(null);
                     if (_p.IsOnHorse) _p.IsOnHorse = false;
                     if (_p.IsSitting) _p.Sit(false);
-                    _p.MoveTo(_trialAt.CurrentRegionID, _trialAt.X, _trialAt.Y, _trialAt.Z + 10, _trialAt.Heading);
+                    var land = LandingBy(_trialAt, _jumps - 1);
+                    _p.MoveTo(_trialAt.CurrentRegionID, (int)land.X, (int)land.Y, (int)land.Z, _trialAt.Heading);
                     return;
 
                 case Leg.TrialGather:
@@ -160,8 +184,15 @@ namespace DOL.GS.Autopilot
                     if (Rested() < 85 && LegSeconds < 120) return;
                     if (near < 8) { TrialFail("too few of the raid made it here"); return; }
                     // Click the starter and say [begin], the way a player does.
-                    if (!_p.IsWithinRadius(_trialAt, 150))
+                    if (!_p.IsWithinRadius(_trialAt, 600))                                    // thrown out through the roof
                     {
+                        if (_thrownFrom != _trialAt) { _thrownFrom = _trialAt; _thrown = 0; }
+                        if (++_thrown > 4) TrialFail("I keep landing on the roof"); else Go(Leg.TrialTravel);
+                        return;
+                    }
+                    if (!_p.IsWithinRadius(_trialAt, 150) && _jumps < 3)
+                    {
+                        if (now >= _nextJump) _jumps++;
                         if (now < _nextJump) return;
                         _nextJump = now + 3000;
                         _p.MoveTo(_trialAt.CurrentRegionID, _trialAt.X + 60, _trialAt.Y, _trialAt.Z + 5, _trialAt.Heading);
@@ -303,6 +334,9 @@ namespace DOL.GS.Autopilot
             if (moved > 0 && now > _nextHerdNote) { _nextHerdNote = now + 30000; LogEvent(_p.Name, $"Raider: bringing stuck companions to {foe.Name}."); }
         }
         private long _nextHerdNote;
+
+        private TrialStarter _thrownFrom;
+        private int _thrown;
 
         private void TrialOver()
         {
