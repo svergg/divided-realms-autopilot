@@ -45,7 +45,7 @@ by deleting two folders.
 | Fight whatever I select, with my best spells | `/autopilot fight on` |
 | Raid bosses and trials by itself (level 50) | `/autopilot raider on` |
 | RvR by itself (level 50): runs to enemy keeps and towers in New Frontiers with a group of 8, breaks the doors with a ram and takes them | `/autopilot rvr on` (`hunt`, `all`, `skip`, `size 8`, `off`) |
-| `/autopilot recruit on` / `off` | Invites every gamebot of your realm without a guild into yours |
+| Invites every gamebot of your realm without a guild into yours, also those that log in later | `/autopilot recruit on` / `off` |
 | Stop everything | `/autopilot off` |
 
 **All commands: [COMMANDS.md](COMMANDS.md).**
