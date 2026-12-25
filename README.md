@@ -1,5 +1,7 @@
 # Divided Realms Autopilot
 
+![Autopilot for Divided Realms: it levels, raids and sells the loot. You watch.](images/banner.png)
+
 An add-on for [Divided Realms](https://github.com/rambodolphin13/DividedRealms), the offline single-player
 **Dark Age of Camelot (DAoC)** built on OpenDAoC. It plays your character for you: it hunts,
 levels, raids bosses, runs the Master Level trials, sells the loot, and lets you watch.
