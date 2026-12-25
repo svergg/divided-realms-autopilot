@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using DOL.GS.PacketHandler;
+using DOL.GS.Movement;
 
 namespace DOL.GS.Autopilot
 {
@@ -264,6 +265,7 @@ namespace DOL.GS.Autopilot
 
         private void CleanupSteed()
         {
+            _wholeRide = false;
             if (_steed == null) return;
             var s = _steed;
             _steed = null;
@@ -519,6 +521,8 @@ namespace DOL.GS.Autopilot
                 // Often he's just standing a little off the walkable map (a rock, a slope, a ledge, shallow water),
                 // so the pathfinder can't start. Start from the nearest walkable spot instead and step onto it first.
                 var onMap = NearestWalkable(Pos(_p));
+                // At war every wall counts: only a step beside him, never "the nearest ground" behind a wall or under a floor (12/25 12:37).
+                if (_warRide && onMap is { } beside && (Vector2.Distance(new(beside.X, beside.Y), new(_p.X, _p.Y)) > 90 || Math.Abs(beside.Z - _p.Z) > 60)) onMap = null;
                 if (onMap.HasValue && RideableRoute(onMap.Value, dest, out _))
                 {
                     lead = new List<Vector3> { onMap.Value };
@@ -542,8 +546,62 @@ namespace DOL.GS.Autopilot
             _nodeRetries = 0;
             if (Vector3.Distance(Pos(_p), dest) > 1500 && Environment.TickCount64 > _nextRouteLog) { _nextRouteLog = Environment.TickCount64 + 20000; LogEvent(_p.Name, $"Route to ({(int)dest.X},{(int)dest.Y}): {_route.Count} corners, {(int)Vector3.Distance(Pos(_p), dest)} away."); }
             _routeSpeed = TravelSpeed(Vector3.Distance(Pos(_steed), dest));
-            NextRouteNode();
+            if (_warRide) StartRide(); else NextRouteNode();
             return true;
+        }
+
+        // Owner, 12/25: "the horse ride is glitchy". It stood still at every bend until the next order came. Now it gets the whole way
+        // at once, as the stable horses do: needless bends taken out, a point every 350 or so at the height of the ground.
+        private Vector3? _beyond;       // a point just over the border to end the ride at, without getting off
+        private bool _wholeRide;
+
+        private void StartRide()
+        {
+            var nav = PathfindingProvider.Instance;
+            var zone = _p.CurrentRegion.GetZone(_steed.X, _steed.Y);
+            var start = Pos(_steed);
+            var bends = new List<Vector3> { start };
+            foreach (var p in _route) if (Vector3.Distance(p, bends[^1]) > 25) bends.Add(p);
+            var kept = new List<Vector3> { start };
+            for (int i = 0; i < bends.Count - 1;)
+            {
+                int best = i + 1;
+                for (int j = i + 2; j < bends.Count && j <= i + 14 && Vector2.Distance(new(bends[i].X, bends[i].Y), new(bends[j].X, bends[j].Y)) < 1600; j++)
+                {
+                    if (!nav.HasLineOfSight(zone, bends[i], bends[j], nav.DefaultFilters)) break;
+                    best = j;
+                }
+                kept.Add(bends[best]);
+                i = best;
+            }
+            var points = new List<Vector3>();
+            for (int i = 1; i < kept.Count; i++)
+            {
+                var a = kept[i - 1]; var b = kept[i];
+                int parts = Math.Max(1, (int)(Vector3.Distance(a, b) / 350));
+                for (int k = 1; k < parts; k++)
+                {
+                    var m = Vector3.Lerp(a, b, k / (float)parts);
+                    if (nav.GetClosestPoint(zone, m, 40, 40, 300, nav.DefaultFilters) is { } ground && Math.Abs(ground.Z - m.Z) <= 300 && nav.GetClosestPoint(zone, ground, 4, 4, 30, nav.DefaultFilters) != null && AutonomousZoneItinerary.HasCompleteCorridor(nav, zone, a, ground)) m.Z = ground.Z;
+                    points.Add(m);
+                }
+                points.Add(b);
+            }
+            if (_beyond is { } far) points.Add(far);
+            PathPoint first = null, last = null;
+            foreach (var p in points)
+            {
+                var point = new PathPoint((int)p.X, (int)p.Y, (int)p.Z, _routeSpeed, DOL.Database.EPathType.Once) { Prev = last };
+                if (last != null) last.Next = point; else first = point;
+                last = point;
+            }
+            if (first == null) { _travelDest = null; return; }
+            last.WaitTime = 36000;                  // a taxi leaves the world at the end of its way; this one waits for us
+            _steed.MaxSpeedBase = _routeSpeed;
+            _steed.CurrentPathPoint = first;
+            _steed.MoveOnPath(_routeSpeed);
+            _travelDest = points[^1];
+            _wholeRide = true;
         }
 
         private bool Traveling => _travelDest.HasValue;
@@ -552,6 +610,14 @@ namespace DOL.GS.Autopilot
         {
             if (!_travelDest.HasValue || _steed == null) return;
             NoteWantMove();
+            if (_wholeRide)
+            {
+                long riding = Environment.TickCount64 - _travelStarted;
+                NoteTrail(Pos(_steed));
+                float left = Vector2.Distance(new(_steed.X, _steed.Y), new(_travelDest.Value.X, _travelDest.Value.Y));
+                if (left < 60 || !_steed.IsMoving && riding > 2000 || riding > 600000) { _travelDest = null; _route = null; _wholeRide = false; }
+                return;
+            }
             // Safety net: never let the horse carry him over a zone border or off the map (the server removes a
             // character whose position is in no zone). Stop; the next think re-plans via the border crossing.
             var region = _p.CurrentRegion;

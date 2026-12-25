@@ -53,13 +53,50 @@ namespace DOL.GS.Autopilot
             int ground = doors.Min(d => d.Z);
             return doors.Where(d => d.Z - ground <= 250 && (!standing || d.IsAlive && d.State == eDoorState.Closed))
                 .OrderBy(d => d.DoorId % 100)      // the game's own order: 1 is the main gate, then the keep door; never a side door first
+                .ThenBy(d => SideDoor(k, d))
                 .ThenByDescending(d => Vector2.Distance(new(d.X, d.Y), new(k.X, k.Y))).FirstOrDefault();
         }
 
-        /// <summary>The whole way over the ground, zone by zone, checked before setting out. The points are just past every border.</summary>
-        public static bool Way(Region region, Vector3 from, Vector3 goal, out List<Vector3> via)
+        /// <summary>A little door up a few steps in the outer wall. Dun Bolg's has number 1 as well, like the main gate (12/25 12:47).</summary>
+        public static bool SideDoor(AbstractGameKeep k, GameKeepDoor d)
         {
-            via = new List<Vector3>();
+            int up = d.Z - k.Doors.Values.Where(q => q.IsAttackableDoor).Min(q => q.Z);
+            return d.IsPostern || k is not GameKeepTower && up is > 40 and <= 250 && Vector2.Distance(new(d.X, d.Y), new(k.X, k.Y)) > 1000;
+        }
+
+        /// <summary>The missing step in a tower's stairs: A can be walked to from here, B leads on to the goal, a pace apart.</summary>
+        public static (Vector3 A, Vector3 B)? StairStep(Zone zone, Vector3 tower, Vector3 from, Vector3 goal)
+        {
+            var nav = PathfindingProvider.Instance;
+            bool Way(Vector3 a, Vector3 b) => AutonomousZoneItinerary.HasCompleteCorridor(nav, zone, a, b);
+            List<Vector3> Floor(float up, float least, float most)
+            {
+                var list = new List<Vector3>();
+                for (int x = -420; x <= 420; x += 20)
+                    for (int y = -420; y <= 420; y += 20)
+                        if (nav.GetClosestPoint(zone, new Vector3(tower.X + x, tower.Y + y, tower.Z + up), 14, 14, 14, nav.DefaultFilters) is { } p
+                            && p.Z - tower.Z >= least && p.Z - tower.Z <= most && !list.Any(q => Vector3.Distance(q, p) < 12)) list.Add(p);
+                return list;
+            }
+            var low = Floor(443, 438, 449); var high = Floor(475, 470, 479);
+            bool climbing = from.Z - tower.Z < 460;
+            var mine = climbing ? low : high; var next = climbing ? high : low;
+            var pairs = mine.SelectMany(a => next.Select(b => (A: a, B: b, D: Vector3.Distance(a, b)))).Where(x => x.D < 75).OrderBy(x => x.D).ToList();
+            var reach = new Dictionary<Vector3, bool>(); var leads = new Dictionary<Vector3, bool>();
+            foreach (var x in pairs)
+            {
+                if (!reach.TryGetValue(x.A, out bool here)) reach[x.A] = here = Way(from, x.A);
+                if (!here) continue;
+                if (!leads.TryGetValue(x.B, out bool on)) leads[x.B] = on = Way(x.B, goal);
+                if (on) return (x.A, x.B);
+            }
+            return null;
+        }
+
+        /// <summary>The whole way over the ground, zone by zone, checked before setting out. The points are just past every border.</summary>
+        public static bool Way(Region region, Vector3 from, Vector3 goal, out List<(Vector3 In, Vector3 Out)> via)
+        {
+            via = new List<(Vector3 In, Vector3 Out)>();
             var nav = PathfindingProvider.Instance;
             var end = region.GetZone((int)goal.X, (int)goal.Y);
             var pos = from;
@@ -70,7 +107,7 @@ namespace DOL.GS.Autopilot
                 if (zone == end) return AutonomousZoneItinerary.HasCompleteCorridor(nav, zone, pos, goal);
                 if (!AutonomousZoneItinerary.TryNextStep(region, zone, end, pos, goal, nav, out var step)) return false;
                 pos = step.Outside;
-                via.Add(pos);
+                via.Add((step.Inside, step.Outside));
             }
             return false;
         }
@@ -229,13 +266,13 @@ namespace DOL.GS.Autopilot
             _planning = Task.Run(() =>
             {
                 foreach (var (pick, goal) in plans)
-                    if (AutopilotRvr.Way(region, from, goal, out var via)) return ((Pick, List<Vector3>, Vector3)?)(pick, via, goal);
+                    if (AutopilotRvr.Way(region, from, goal, out var via)) return ((Pick, List<(Vector3 In, Vector3 Out)>, Vector3)?)(pick, via, goal);
                 foreach (var hub in hubs)
                 {
                     AutopilotRvr.Way(region, from, hub, out var part);
                     for (int i = part.Count - 1; i >= 0; i--)
                         foreach (var (pick, goal) in plans)
-                            if (AutopilotRvr.Way(region, part[i], goal, out var rest)) return (pick, part.Take(i + 1).Concat(rest).ToList(), goal);
+                            if (AutopilotRvr.Way(region, part[i].Out, goal, out var rest)) return (pick, part.Take(i + 1).Concat(rest).ToList(), goal);
                 }
                 return null;
             });
@@ -243,10 +280,10 @@ namespace DOL.GS.Autopilot
         }
 
         private sealed record Pick(AbstractGameKeep Keep, GameBot Foe, int Crowd);
-        private Task<(Pick, List<Vector3>, Vector3)?> _planning;
-        private readonly Queue<Vector3> _via = new();
+        private Task<(Pick, List<(Vector3 In, Vector3 Out)>, Vector3)?> _planning;
+        private readonly Queue<(Vector3 In, Vector3 Out)> _via = new();
 
-        private void TakePick(Pick x, List<Vector3> via)
+        private void TakePick(Pick x, List<(Vector3 In, Vector3 Out)> via)
         {
             _keep = x.Keep; _foe = x.Foe; _chases = 0;
             _via.Clear();
@@ -323,8 +360,8 @@ namespace DOL.GS.Autopilot
             if (_foe != null) SkipFor("f" + _foe.Name, 5);
             LogEvent(_p.Name, $"RvR: no way on the ground from {_p.X},{_p.Y},{_p.Z} to {_keep?.Name ?? _foe?.Name}.");
             _foe = null; _keep = null; _noWay = 0;
+            if (StartRetreat()) { Now(War.Travel); return; }
             if (_stranded < 20 && OurDoors().Count > 0 && _leaves < 4) { _leaves++; Now(War.Leave); return; }     // shut in: out by the door first
-            if (_stranded < 20 && StepOut()) return;
             if (++_stranded >= 2 && !_p.InCombat && Ways.TryGetValue(_p.Realm, out var ways))
             {
                 var here = Pos(_p);
@@ -344,6 +381,58 @@ namespace DOL.GS.Autopilot
         }
         private int _stranded, _homeTry, _leaves;
 
+        // The way we came, a point every 150 or so. Stuck somewhere: back along it to good ground, not through the air.
+        private readonly List<Vector3> _trail = new();
+        private int _trailRegion;
+        private List<Vector3> _retreat;
+        private long _retreatUntil, _nextRetreat;
+
+        private void NoteTrail(Vector3 at)
+        {
+            if (_retreat != null) return;
+            if (_trailRegion != _p.CurrentRegionID || _trail.Count > 0 && Vector3.Distance(_trail[^1], at) > 1500) { _trail.Clear(); _trailRegion = _p.CurrentRegionID; }
+            if (_trail.Count > 0 && Vector3.Distance(_trail[^1], at) < 150) return;
+            _trail.Add(at);
+            if (_trail.Count > 40) _trail.RemoveAt(0);
+        }
+
+        private bool StartRetreat()
+        {
+            long now = Environment.TickCount64;
+            if (now < _nextRetreat || _trail.Count < 4 || _trailRegion != _p.CurrentRegionID || Vector3.Distance(_trail[^1], Pos(_p)) > 700) return false;
+            var nav = PathfindingProvider.Instance;
+            var zone = _p.CurrentZone;
+            var mine = _trail.Where(t => _p.CurrentRegion.GetZone((int)t.X, (int)t.Y) == zone).ToList();
+            if (mine.Count < 4) return false;
+            var back = new List<Vector3>();
+            for (int i = mine.Count - 1; i > 0; i--)
+            {
+                back.Add(mine[i]);
+                if (Vector3.Distance(mine[i], Pos(_p)) > 250 && AutonomousZoneItinerary.HasCompleteCorridor(nav, zone, mine[i], mine[0])) break;
+                if (i == 1) return false;
+            }
+            _nextRetreat = now + 60000; _retreatUntil = now + 25000;
+            _retreat = back;
+            LogEvent(_p.Name, $"RvR: back along the way we came, {back.Count} points.");
+            return true;
+        }
+
+        private void WarRetreat(long now)
+        {
+            RaiderState = "going back the way we came";
+            var end = _retreat[^1];
+            if (now > _retreatUntil || Vector2.Distance(new(_p.X, _p.Y), new(end.X, end.Y)) < 70) { WarStop(); _retreat = null; _trail.Clear(); _nextPlan = 0; Now(War.Choose); return; }
+            if (Traveling) { UpdateTravel(); return; }
+            if (now < _settleUntil || _p.IsCasting) return;
+            _warRide = true;
+            if (_steed == null && !Mount()) return;
+            _beyond = null;
+            _route = _retreat.SkipWhile((t, i) => i + 1 < _retreat.Count && Vector3.Distance(t, Pos(_p)) < 60).ToList();
+            _routeSpeed = TravelSpeed(500);
+            _travelStarted = now;
+            StartRide();
+        }
+
         // A tower or keep we have just taken shuts its doors: he stood inside with no way out and had to start again from home
         // (6 minutes, 12/25 10:30). Out by the door, as a player does.
         private GameKeepDoor _passed;
@@ -353,32 +442,28 @@ namespace DOL.GS.Autopilot
             .Where(k => k.Realm == _p.Realm && Vector2.Distance(new(k.X, k.Y), new(_p.X, _p.Y)) < 3000)
             .SelectMany(k => k.Doors.Values).Where(d => d.ObjectState == GameObject.eObjectState.Active && !(d == _passed && Environment.TickCount64 - _passedAt < 60000)).ToList();
 
-        /// <summary>The walking map has no way down from here: back to where we stood before we went in, a few steps from the door.</summary>
-        private bool StepOut()
-        {
-            if (_outsideOf == null || _outsideOf.Region != _p.CurrentRegionID || Vector2.Distance(new(_p.X, _p.Y), new(_outside.X, _outside.Y)) > 3500 || _p.InCombat && _p.HealthPercent < 50) return false;
-            WarStop();
-            LogEvent(_p.Name, $"RvR: no way out on the map from {_p.X},{_p.Y},{_p.Z}; stepped out in front of {_outsideOf.Name}.");
-            PutAt(_outside.X, _outside.Y, _outside.Z, _p);
-            _outsideOf = null; _stranded = 0;
-            Now(War.Rest);
-            return true;
-        }
-
         private void WarLeave(long now)
         {
             if (_p.InCombat && FightBack(1500, false) && WarSeconds < 60) return;
             var nav = PathfindingProvider.Instance;
             var here = Pos(_p);
             if (WarSeconds < 10) return;                                                          // the others finish what they are doing
-            bool free = _warGoalFor != null && AutonomousZoneItinerary.HasCompleteCorridor(nav, _p.CurrentZone, here, _warGoal);
-            if (free || WarSeconds > 75) { WarStop(); Now(War.Choose); return; }
+            bool free = _warGoalFor != null && _warGoal != default && AutonomousZoneItinerary.HasCompleteCorridor(nav, _p.CurrentZone, here, _warGoal);
+            if (free || WarSeconds > 150) { WarStop(); Now(War.Choose); return; }
             // The door on the ground floor; the ones upstairs lead onto the roof (Dun Crauchon Spire, 12/25 11:13).
             var ours = OurDoors(); int low = ours.Count == 0 ? 0 : ours.Min(d => d.Z);
-            var door = ours.Where(d => d.Z - low <= 250).OrderBy(d => _p.GetDistanceTo(d)).FirstOrDefault(d => _p.IsWithinRadius(d, 180) || AutonomousZoneItinerary.HasCompleteCorridor(nav, _p.CurrentZone, here, Pos(d)));
-            if (door == null) { if (!StepOut()) Now(War.Choose); return; }
+            var door = ours.Where(d => d.Z - low <= 250).OrderBy(d => _p.GetDistanceTo(d)).FirstOrDefault();
+            if (door == null) { Now(War.Choose); return; }
             RaiderState = "leaving by the door";
-            if (!_p.IsWithinRadius(door, 180)) { if (!RideTo(Pos(door), 120, true)) { WarStop(); if (!StepOut()) Now(War.Choose); } return; }
+            if (!_p.IsWithinRadius(door, 190))
+            {
+                // Just inside the door, on the floor of the hall.
+                var middle = Vector2.Normalize(new Vector2(door.Component.Keep.X - door.X, door.Component.Keep.Y - door.Y));
+                var hall = nav.GetClosestPoint(_p.CurrentZone, new Vector3(door.X + middle.X * 130, door.Y + middle.Y * 130, door.Z + 60), 70, 70, 70, nav.DefaultFilters) ?? Pos(door);
+                if (WayOpen(hall, now)) { if (!RideTo(hall, 60, true)) { WarStop(); Now(War.Choose); } }
+                else if (!TakeStairs(hall, now)) { WarStop(); Now(War.Choose); }
+                return;
+            }
             if (_steed != null) { Dismount(); return; }
             if (now < _settleUntil) return;
             door.Interact(_p);
@@ -396,6 +481,7 @@ namespace DOL.GS.Autopilot
         private void WarTravel(long now)
         {
             if (TargetGone) { WarOver("the target is gone"); return; }
+            if (_retreat != null) { WarRetreat(now); return; }
             if (_p.InCombat && FightBack(1800, true)) return;
             ushort region = _keep?.Region ?? _foe.CurrentRegionID;
             if (region != _p.CurrentRegionID)
@@ -442,10 +528,17 @@ namespace DOL.GS.Autopilot
             else { goal = Pos(_foe); within = 1300; }
             // A crossing is behind us only when we stand on its far side, however near the border we rode along it (12/25 11:18).
             var land = _p.CurrentRegion.GetZone(_p.X, _p.Y);
-            while (_via.Count > 0 && _p.CurrentRegion.GetZone((int)_via.Peek().X, (int)_via.Peek().Y) == land) _via.Dequeue();
+            while (_via.Count > 0 && _p.CurrentRegion.GetZone((int)_via.Peek().Out.X, (int)_via.Peek().Out.Y) == land) _via.Dequeue();
             float left = Vector2.Distance(new(_p.X, _p.Y), new(goal.X, goal.Y));
             RaiderState = $"on the way to {(_keep != null ? _keep.Name : _foe.Name)}, {left:0} to go";
-            if (_via.Count > 0) { if (!RideTo(_via.Peek(), 20)) NoWayThere(); return; }
+            if (_via.Count > 0)
+            {
+                _beyond = _via.Peek().Out;              // straight over the border, without getting off
+                bool ok = RideTo(_via.Peek().In, -1);
+                _beyond = null;
+                if (!ok) NoWayThere();
+                return;
+            }
             if (!RideTo(goal, within)) { NoWayThere(); return; }
             if (WarSeconds > 15 && Traveling) _stranded = 0;
             if (left <= within) Now(_keep != null ? War.Siege : War.Hunt);
@@ -546,22 +639,34 @@ namespace DOL.GS.Autopilot
         }
 
         /// <summary>The nearest enemy to fight: people first, then guards and monsters that are on us.</summary>
+        private GameNPC _blindOn;
+        private long _blindSince, _blindAsk;
         private bool FightBack(int radius, bool chase)
         {
             if (_p.IsCasting && _p.TargetObject is GameNPC busy && busy.IsAlive) return true;
+            long none = AutopilotFight.NothingLands(_p), clock = Environment.TickCount64;
+            if (none > _missedAt && _p.TargetObject is GameNPC wall) { _missedAt = none; _cantHit[wall.ObjectID] = clock + 60000; }
             GameNPC best = null; double score = double.MaxValue;
             foreach (var n in _p.GetNPCsInRadius((ushort)radius))
             {
                 if (!Hostile(n) || n is GuardLord { ShieldedFromBots: true } || Skipped("t" + n.Name) || n is not GameBot && n.Level > 75) continue;     // level 255 border guards
                 bool person = n is GameBot, enemyRealm = n.Realm != eRealm.None;
+                if (_war == War.Travel && !person && Math.Abs(n.Z - _p.Z) > 200) continue;      // up on a tower we only pass: leave him there
                 if (_war == War.Hunt && !person && n.TargetObject != _p && !(n.InCombat && n.TargetObject is GameObject w && IsFriend(w))) continue;
                 if (!person && !enemyRealm && !(n.InCombat && n.TargetObject is GameObject v && IsFriend(v))) continue;
-                if (!chase && (Math.Abs(n.Z - _p.Z) > 700 || !HasClearView(n))) continue;
+                if (_cantHit.TryGetValue(n.ObjectID, out long until) && until > clock) continue;
+                if (!chase && (Math.Abs(n.Z - _p.Z) > 250 || !HasClearView(n))) continue;
                 double s = _p.GetDistanceTo(n) + (person ? 0 : enemyRealm ? 600 : 1200) + n.HealthPercent * 4 - (n == _p.TargetObject ? 500 : 0) - (IsHealerClass(n) ? 300 : 0);
                 if (s < score) { score = s; best = n; }
             }
             if (best == null) return false;
             Select(best);
+            // Chosen, but the game client lost the target or can't see it: he stood by the door doing nothing (12/25 12:49). Pick it
+            // again; after a few seconds somebody else, or the door.
+            if (chase || _steed != null || _p.TargetInView || _p.IsMoving || clock < _settleUntil) _blindOn = null;
+            else if (_blindOn != best) { _blindOn = best; _blindSince = _blindAsk = clock; }
+            else if (clock - _blindSince > 4500) { _blindOn = null; _cantHit[best.ObjectID] = clock + 15000; Select(null); return false; }
+            else if (clock - _blindAsk > 1200) { _blindAsk = clock; _p.Out.SendChangeTarget(best); FaceTarget(best); }
             if (chase) WarEngage(best);
             else if (_steed != null) Dismount();        // nobody fights from this horse
             return true;
@@ -619,7 +724,28 @@ namespace DOL.GS.Autopilot
         private GameKeepDoor _ramDoor;
         private GameBot _rammer;
         private long _nextRam;
+        private static readonly System.Reflection.MethodInfo PlaceSiege = typeof(AutonomousWorldBotController).GetMethod("ChooseSiegePosition",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
         private long _nextSwing;
+        private GameKeepDoor _swingFor;
+        private Vector3? _swingAt;
+
+        /// <summary>Within arm's length of the door, beside the ram ("the Keep Door is too far away to attack", 12/25 12:34).</summary>
+        private Vector3? SwingSpot(GameKeepDoor gate)
+        {
+            var nav = PathfindingProvider.Instance;
+            var door = Pos(gate); var here = Pos(_p);
+            double front = gate.Heading * Math.PI * 2 / 4096;
+            var one = new Vector2(-(float)Math.Sin(front), (float)Math.Cos(front));
+            // The side of the door we stand on.
+            if (Vector2.Dot(one, new Vector2(here.X - door.X, here.Y - door.Y)) < 0) one = -one;
+            var side = new Vector2(-one.Y, one.X);
+            foreach (int off in new[] { 45, -45, 70, -70, 0 })
+                foreach (int far in new[] { 70, 85, 55 })
+                    if (nav.GetClosestPoint(_p.CurrentZone, new Vector3(door.X + one.X * far + side.X * off, door.Y + one.Y * far + side.Y * off, door.Z), 16, 16, 110, nav.DefaultFilters) is { } c
+                        && Vector3.Distance(c, door) < 112 && AutonomousZoneItinerary.HasCompleteCorridor(nav, _p.CurrentZone, here, c)) return c;
+            return null;
+        }
 
         private void RamHome()
         {
@@ -644,25 +770,13 @@ namespace DOL.GS.Autopilot
             if (_ram == null)
             {
                 if (!_rammer.IsWithinRadius(gate, 400)) return;       // on his way to the door with the others
-                // In front of the door, on the side he stands on; the game wants a ram 200 to 475 away from it, and him near it.
-                var door = Pos(gate); var nav = PathfindingProvider.Instance;
-                Vector3? spot = null;
-                foreach (var toward in new[] { Pos(_rammer), _warGoal })
-                {
-                    var side = Vector2.Normalize(new Vector2(toward.X - door.X, toward.Y - door.Y));
-                    if (float.IsNaN(side.X)) continue;
-                    foreach (int turn in new[] { 0, 15, -15, 30, -30, 50, -50 })
-                        foreach (int far in new[] { 225, 255, 290, 330 })
-                        {
-                            double a = turn * Math.PI / 180;
-                            var dir = new Vector2((float)(side.X * Math.Cos(a) - side.Y * Math.Sin(a)), (float)(side.X * Math.Sin(a) + side.Y * Math.Cos(a)));
-                            var c = nav.GetClosestPoint(_p.CurrentZone, new Vector3(door.X + dir.X * far, door.Y + dir.Y * far, door.Z), 60, 60, 250, nav.DefaultFilters);
-                            if (c is not { } at || Vector3.Distance(at, door) < 208 || Vector3.Distance(at, door) > 440 || Vector3.Distance(at, Pos(_rammer)) > 235) continue;
-                            spot = at; break;
-                        }
-                    if (spot.HasValue) break;
-                }
-                if (!spot.HasValue) { LogEvent(_p.Name, $"RvR: no room for a ram; {_rammer.Name} is {_rammer.GetDistanceTo(gate)} from the door."); _nextRam = now + 8000; return; }
+                // Where the game's own siege crews would put it: straight out from the outer face of the door, on open ground (it stood
+                // in a wall when I chose the place myself, 12/25).
+                var engines = _rammer.GetNPCsInRadius(3000).OfType<GameSiegeWeapon>().Where(w => w.IsAlive).ToArray();
+                var ask = new object[] { _rammer, gate, BotSiegeKind.Ram, engines, _keep, null };
+                var spot = PlaceSiege?.Invoke(null, ask) as Vector3?;
+                if (!spot.HasValue) { LogEvent(_p.Name, $"RvR: no place for a ram at this door ({ask[5]})."); _nextRam = now + 10000; return; }
+                if (Vector3.Distance(Pos(_rammer), spot.Value) > 200) { _rammer.PathTo(spot.Value, _rammer.MaxSpeed); return; }
                 if (AutonomousWorldBotController.CreateSiegeWeapon(BotSiegeKind.Ram) is not GameSiegeRam ram) return;
                 ram.CurrentRegion = _rammer.CurrentRegion;
                 ram.X = (int)spot.Value.X; ram.Y = (int)spot.Value.Y; ram.Z = (int)spot.Value.Z;
@@ -687,6 +801,9 @@ namespace DOL.GS.Autopilot
             else if ((_ram.CurrentState & GameSiegeWeapon.eState.Aimed) == 0) _ram.Aim();
             else { _ram.Fire(); if (_ram.ShotsFired % 5 == 1) LogEvent(_p.Name, $"RvR: ram of {_rammer.Name}: {_ram.ShotsFired} shots, {_ram.ConfirmedHits} hits, door {gate.HealthPercent}%."); }
         }
+
+        private readonly Dictionary<int, long> _cantHit = new();      // guards behind a wall: spell after spell did nothing
+        private long _missedAt;
 
         private void WarHunt(long now)
         {
@@ -744,9 +861,9 @@ namespace DOL.GS.Autopilot
                 // First the way to him, on whatever floor: of the doors we can walk up to, the one nearest to him. Then, because the
                 // game keeps bots from hurting him while a door on the ground floor stands, those that are left down there.
                 var aim = lord != null ? Pos(lord) : centre;
-                if (!toLord) foreach (var d in closed.OrderBy(d => Vector3.Distance(Pos(d), aim))) if (WalkUp(d, out var spot)) { _door = d; _doorSpot = spot; break; }
+                if (!toLord) foreach (var d in closed.OrderBy(d => AutopilotRvr.SideDoor(_keep, d)).ThenBy(d => Vector3.Distance(Pos(d), aim))) if (WalkUp(d, out var spot)) { _door = d; _doorSpot = spot; break; }
                 if (_door == null && (!toLord || lord is { ShieldedFromBots: true }))
-                    foreach (var d in low.OrderBy(d => _p.GetDistanceTo(d))) if (WalkUp(d, out var spot)) { _door = d; _doorSpot = spot; break; }
+                    foreach (var d in low.OrderBy(d => AutopilotRvr.SideDoor(_keep, d)).ThenBy(d => d.DoorId % 100 != 1).ThenByDescending(d => d.DoorId % 100 == 1 ? Vector2.Distance(new(d.X, d.Y), new(centre.X, centre.Y)) : 0).ThenBy(d => _p.GetDistanceTo(d))) if (WalkUp(d, out var spot)) { _door = d; _doorSpot = spot; break; }
                 if (_door == null && !toLord) { _door = had != null && had.IsAlive && had.State == eDoorState.Closed ? had : AutopilotRvr.Gate(_keep); if (_door != null && _door != had) _doorSpot = _warGoal; }
                 if (toLord && _door != null && _saidShield != _keep) { _saidShield = _keep; Say("RvR: the way to the lord is open, but bots can't hurt him until every door on the ground floor is down. Breaking those first."); }
             }
@@ -775,7 +892,7 @@ namespace DOL.GS.Autopilot
                 _warNext = now + 15000;
                 if (!raiding && Members.Count > 8 && _p.IsWithinRadius(centre, 4000)) CompanionRaidSiege.RequestAssault(_p, _keep);
                 if (Members.Count - Alive >= 4) Order("order rez");
-                LogEvent(_p.Name, "RvR: " + RaiderState + (raiding || Members.Count <= 8 ? "" : ", squads not at work yet"));
+                LogEvent(_p.Name, "RvR: " + RaiderState + $" (me: {(_p.IsAttacking ? "swinging at" : _p.IsCasting ? "casting at" : _steed != null ? "riding" : "idle,")} {_p.TargetObject?.Name})" + (raiding || Members.Count <= 8 ? "" : ", squads not at work yet"));
             }
             if (_p.IsCasting) return;
 
@@ -789,7 +906,9 @@ namespace DOL.GS.Autopilot
                 {
                     if (_p.TargetObject is GameNPC) Select(null);
                     // Nobody to burn: spells do nothing to a door, the mace does.
-                    if (!_p.IsWithinRadius(gate, 190)) RideTo(_doorSpot, 70);
+                    if (_swingFor != gate) { _swingFor = gate; _swingAt = SwingSpot(gate); }
+                    if (!_p.IsWithinRadius(gate, 118) && _swingAt is { } arm) RideTo(arm, 25);
+                    else if (!_p.IsWithinRadius(gate, 190)) RideTo(_doorSpot, 70);
                     else if (_steed != null) Dismount();
                     else if (now > _nextSwing && now > _settleUntil)
                     {
@@ -812,25 +931,62 @@ namespace DOL.GS.Autopilot
             }
             if (_warOpen != _keep) { _warOpen = _keep; _nextJump = now + 12000; }        // let the others clear the yard first
             if (now < _nextJump && !_p.IsWithinRadius(lord, 1500)) { FightBack(1500, false); return; }
-            // The walking map has gaps on the stairs of some towers (Dun Crauchon Watchtower, 12/25 11:08: two minutes at the open
-            // door). The door is down and the captain is right above: take the last few steps in one go, all of us.
-            bool there = Math.Abs(lord.Z - _p.Z) < 150 && _p.IsWithinRadius(lord, 900) && HasClearView(lord);
-            if (_lordFor != lord) { _lordFor = lord; _lordSince = now; }
-            if (there || _p.IsMoving || _steed != null && now - _lordSince < 25000) { if (there) _lordSince = now; }
-            else if (now - _lordSince > 12000 && !_p.IsCasting)
+            // Owner, 12/25: "all game boundaries must be followed": up the real stairs, never through a floor.
+            if (!WayOpen(Pos(lord), now))
             {
-                var up = PathfindingProvider.Instance.GetClosestPoint(_p.CurrentZone, Pos(lord) + new Vector3(110, 0, 0), 160, 160, 90, PathfindingProvider.Instance.DefaultFilters) ?? Pos(lord);
-                if (_steed != null) Dismount();
-                PutAt(up.X, up.Y, up.Z, lord);
-                _lordSince = now + 15000; _doorAt = 0;
-                foreach (var b in Members.OfType<GameBot>()) if (b.IsAlive && b.Brain is DOL.AI.Brain.BotBrain brain) brain.AssistPlayerAttack(lord);
-                LogEvent(_p.Name, $"RvR: no way up the stairs on the map; stepped up to {lord.Name}.");
+                if (TakeStairs(Pos(lord), now)) { _noStairs = 0; return; }
+                if (_noStairs == 0) _noStairs = now;
+                if (now - _noStairs > 40000) { _noStairs = 0; WarSkipQuiet($"I find no way up to {lord.Name}"); }
+                else FightBack(1500, false);
                 return;
             }
+            _noStairs = 0;
             WarEngage(_p.TargetObject as GameNPC ?? lord);
         }
-        private GuardLord _lordFor;
-        private long _lordSince;
+        private long _noStairs;
+
+        private Vector3 _openTo; private long _openAt; private bool _open;
+        private bool WayOpen(Vector3 to, long now)
+        {
+            if (now - _openAt < 2500 && Vector3.Distance(_openTo, to) < 150) return _open;
+            _openAt = now; _openTo = to;
+            return _open = _p.CurrentZone != null && AutonomousZoneItinerary.HasCompleteCorridor(PathfindingProvider.Instance, _p.CurrentZone, Pos(_p), to);
+        }
+
+        private Task<(Vector3 A, Vector3 B)?> _stepTask;
+        private (Vector3 A, Vector3 B)? _step;
+        private Vector3 _stepGoal;
+        private long _stepAt;
+
+        /// <summary>The walking map of New Frontiers lacks one step in the stairs of every tower: the lower flight ends at 443, the
+        /// upper begins at 475 above the ground, a pace apart. Walk to the one, take the step, walk on. False when there is none.</summary>
+        private bool TakeStairs(Vector3 goal, long now)
+        {
+            if (Vector3.Distance(_stepGoal, goal) > 250 || now - _stepAt > 90000)
+            {
+                _stepGoal = goal; _stepAt = now; _step = null;
+                var zone = _p.CurrentZone; var from = Pos(_p);
+                var tower = GameServer.KeepManager.GetKeepsOfRegion(_p.CurrentRegionID).OfType<AbstractGameKeep>()
+                    .OrderBy(k => Vector2.Distance(new(k.X, k.Y), new(_p.X, _p.Y))).FirstOrDefault();
+                if (tower is not GameKeepTower || Vector2.Distance(new(tower.X, tower.Y), new(_p.X, _p.Y)) > 2500) { _stepTask = null; return false; }
+                var centre = KeepPos(tower);
+                _stepTask = Task.Run(() => AutopilotRvr.StairStep(zone, centre, from, goal));
+            }
+            if (_stepTask != null)
+            {
+                if (!_stepTask.IsCompleted) return true;
+                _step = _stepTask.IsFaulted ? null : _stepTask.Result;
+                _stepTask = null;
+                LogEvent(_p.Name, _step is { } f ? $"RvR: the stairs: step from {f.A.X:0},{f.A.Y:0},{f.A.Z:0} to {f.B.X:0},{f.B.Y:0},{f.B.Z:0} ({Vector3.Distance(f.A, f.B):0} apart)." : "RvR: no stairs found.");
+            }
+            if (_step is not { } step) return false;
+            if (Vector2.Distance(new(_p.X, _p.Y), new(step.A.X, step.A.Y)) > 45 || Math.Abs(_p.Z - step.A.Z) > 60) return RideTo(step.A, 40, true);
+            if (_steed != null) { Dismount(); return true; }
+            if (now < _settleUntil || _p.IsCasting) return true;
+            PutAt(step.B.X, step.B.Y, step.B.Z - 25, _p);
+            _step = null; _stepGoal = default; _openAt = 0; _nextPlan = 0;
+            return true;
+        }
         private AbstractGameKeep _warOpen;
     }
 }
