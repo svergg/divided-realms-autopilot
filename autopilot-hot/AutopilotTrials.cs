@@ -43,7 +43,7 @@ namespace DOL.GS.Autopilot
         private int _bossesInRow, _trialsInRow;
         private string _trialMark;
         private long _trialMoved, _nextClick;
-        private Dictionary<string, long> _skipTrial => Remembered("trials-2");
+        private Dictionary<string, long> _skipTrial => Remembered("trials-3");
 
         /// <summary>What was done or given up lately: kept for as long as the server runs, so an update of the scripts doesn't start over.</summary>
         private Dictionary<string, long> Remembered(string what)
@@ -51,6 +51,12 @@ namespace DOL.GS.Autopilot
             string key = $"DR.Autopilot.Skip.{what}.{_p.InternalID}";
             if (AppDomain.CurrentDomain.GetData(key) is Dictionary<string, long> kept) return kept;
             var fresh = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            // Taken over from the memory before this one: what was finished (6 hours), not what was given up (3 hours).
+            if (what == "trials-3")
+                foreach (string old in new[] { "trial", "trials-2" })
+                    if (AppDomain.CurrentDomain.GetData($"DR.Autopilot.Skip.{old}.{_p.InternalID}") is Dictionary<string, long> before)
+                        foreach (var (k, until) in before)
+                            if (until > Environment.TickCount64 + 3 * 60 * 60000L) fresh[k] = until;
             AppDomain.CurrentDomain.SetData(key, fresh);
             return fresh;
         }
