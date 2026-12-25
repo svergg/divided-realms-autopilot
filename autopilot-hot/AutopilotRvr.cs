@@ -64,6 +64,29 @@ namespace DOL.GS.Autopilot
             return d.IsPostern || k is not GameKeepTower && up is > 40 and <= 250 && Vector2.Distance(new(d.X, d.Y), new(k.X, k.Y)) > 1000;
         }
 
+        /// <summary>The doorsill of a broken tower door, where the map lacks it (Dun Bolg Spire: the floor lies 51 above the ground
+        /// outside, 12/25 13:16). A is outside, B inside with the way to the stairs, both right at the door.</summary>
+        public static (Vector3 A, Vector3 B)? Doorsill(Zone zone, Vector3 tower, Vector3 door, Vector3 from)
+        {
+            var nav = PathfindingProvider.Instance;
+            bool Way(Vector3 a, Vector3 b) => AutonomousZoneItinerary.HasCompleteCorridor(nav, zone, a, b);
+            Vector3? stairs = null;
+            for (int x = -420; x <= 420 && stairs == null; x += 20)
+                for (int y = -420; y <= 420 && stairs == null; y += 20)
+                    if (nav.GetClosestPoint(zone, new Vector3(tower.X + x, tower.Y + y, tower.Z + 443), 14, 14, 14, nav.DefaultFilters) is { } p && Math.Abs(p.Z - tower.Z - 443) < 7) stairs = p;
+            if (stairs is not { } up) return null;
+            var spots = new List<Vector3>();
+            for (int x = -220; x <= 220; x += 15)
+                for (int y = -220; y <= 220; y += 15)
+                    foreach (int z in new[] { -80, -50, -20, 10, 40 })
+                        if (nav.GetClosestPoint(zone, new Vector3(door.X + x, door.Y + y, door.Z + z), 12, 12, 25, nav.DefaultFilters) is { } c && !spots.Any(q => Vector3.Distance(q, c) < 8)) spots.Add(c);
+            var outside = spots.Where(a => Way(from, a)).ToList();
+            var inside = spots.Where(b => !outside.Contains(b) && Way(b, up)).ToList();
+            float Off(Vector3 v) => Vector2.Distance(new(v.X, v.Y), new(door.X, door.Y));
+            return outside.SelectMany(a => inside.Select(b => (A: a, B: b))).Where(x => Vector3.Distance(x.A, x.B) < 90 && Math.Abs(x.A.Z - x.B.Z) < 60)
+                .OrderBy(x => Vector3.Distance(x.A, x.B) + Off(x.A) * 0.3f).Select(x => ((Vector3 A, Vector3 B)?)x).FirstOrDefault();
+        }
+
         /// <summary>The missing step in a tower's stairs: A can be walked to from here, B leads on to the goal, a pace apart.</summary>
         public static (Vector3 A, Vector3 B)? StairStep(Zone zone, Vector3 tower, Vector3 from, Vector3 goal)
         {
@@ -892,9 +915,12 @@ namespace DOL.GS.Autopilot
                 _warNext = now + 15000;
                 if (!raiding && Members.Count > 8 && _p.IsWithinRadius(centre, 4000)) CompanionRaidSiege.RequestAssault(_p, _keep);
                 if (Members.Count - Alive >= 4) Order("order rez");
-                LogEvent(_p.Name, "RvR: " + RaiderState + $" (me: {(_p.IsAttacking ? "swinging at" : _p.IsCasting ? "casting at" : _steed != null ? "riding" : "idle,")} {_p.TargetObject?.Name})" + (raiding || Members.Count <= 8 ? "" : ", squads not at work yet"));
+                LogEvent(_p.Name, "RvR: " + RaiderState + $" (me: {(_p.IsAttacking ? "swinging at" : _p.IsCasting ? "casting at" : _steed != null ? "riding" : "idle,")} {_p.TargetObject?.Name}{(_p.TargetObject == null || _p.TargetInView ? "" : ", out of view")}{(_p.IsMoving ? ", moving" : "")})" + (raiding || Members.Count <= 8 ? "" : ", squads not at work yet"));
             }
             if (_p.IsCasting) return;
+            // On foot, a target chosen, but the game client let go of it: he stood before the captain and did nothing (12/25 13:07).
+            if (_steed == null && now > _askSeen && now > _settleUntil && !_p.TargetInView && _p.TargetObject is GameNPC { IsAlive: true } lost && _p.IsWithinRadius(lost, 1500))
+            { _askSeen = now + 1200; _p.Out.SendChangeTarget(lost); FaceTarget(lost); }
 
             // Too far for the squads to be sent out, or they moved on: go with them.
             if (!_p.IsWithinRadius(centre, 3900) && gate != null && _warGoalFor == _keep) { if (!RideTo(_warGoal, 250)) WarSkipQuiet("the way back to the gate is shut"); return; }
@@ -943,7 +969,7 @@ namespace DOL.GS.Autopilot
             _noStairs = 0;
             WarEngage(_p.TargetObject as GameNPC ?? lord);
         }
-        private long _noStairs;
+        private long _noStairs, _askSeen;
 
         private Vector3 _openTo; private long _openAt; private bool _open;
         private bool WayOpen(Vector3 to, long now)
@@ -970,14 +996,15 @@ namespace DOL.GS.Autopilot
                     .OrderBy(k => Vector2.Distance(new(k.X, k.Y), new(_p.X, _p.Y))).FirstOrDefault();
                 if (tower is not GameKeepTower || Vector2.Distance(new(tower.X, tower.Y), new(_p.X, _p.Y)) > 2500) { _stepTask = null; return false; }
                 var centre = KeepPos(tower);
-                _stepTask = Task.Run(() => AutopilotRvr.StairStep(zone, centre, from, goal));
+                var open = tower.Doors.Values.Where(d => d.IsAttackableDoor && (!d.IsAlive || d.State == eDoorState.Open)).OrderBy(d => d.Z).Select(d => (Vector3?)Pos(d)).FirstOrDefault();
+                _stepTask = Task.Run(() => AutopilotRvr.StairStep(zone, centre, from, goal) ?? (open is { } door && from.Z - centre.Z < 200 ? AutopilotRvr.Doorsill(zone, centre, door, from) : null));
             }
             if (_stepTask != null)
             {
                 if (!_stepTask.IsCompleted) return true;
                 _step = _stepTask.IsFaulted ? null : _stepTask.Result;
                 _stepTask = null;
-                LogEvent(_p.Name, _step is { } f ? $"RvR: the stairs: step from {f.A.X:0},{f.A.Y:0},{f.A.Z:0} to {f.B.X:0},{f.B.Y:0},{f.B.Z:0} ({Vector3.Distance(f.A, f.B):0} apart)." : "RvR: no stairs found.");
+                LogEvent(_p.Name, _step is { } f ? $"RvR: the stairs: step from {f.A.X:0},{f.A.Y:0},{f.A.Z:0} to {f.B.X:0},{f.B.Y:0},{f.B.Z:0} ({Vector3.Distance(f.A, f.B):0} apart)." : "RvR: no stairs and no doorsill found.");
             }
             if (_step is not { } step) return false;
             if (Vector2.Distance(new(_p.X, _p.Y), new(step.A.X, step.A.Y)) > 45 || Math.Abs(_p.Z - step.A.Z) > 60) return RideTo(step.A, 40, true);

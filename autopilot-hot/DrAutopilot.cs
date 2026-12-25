@@ -1210,6 +1210,9 @@ namespace DOL.GS.Commands
                     if (current != null && current.Running) current.Stop("going to war.");
                     AutopilotRaider.Command(p, val is null or "" or "on" or "keeps" ? "rvr" : val is "hunt" or "all" or "size" ? "rvr-" + val : val is "off" or "skip" or "status" ? val : "help", args.Length > 3 ? args[3].ToLowerInvariant() : null);
                     break;
+                case "recruit":
+                    Tell(AutopilotRecruit.Command(p, val));
+                    break;
                 case "raider":
                     if (current != null && current.Running) current.Stop("the raider takes over.");
                     AutopilotRaider.Command(p, val, args.Length > 3 ? args[3].ToLowerInvariant() : null);

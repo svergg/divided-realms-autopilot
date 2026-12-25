@@ -23,6 +23,7 @@ namespace DOL.GS.Autopilot
             AutopilotFight.Resume();
             AutopilotRegen.Start();
             AutopilotToons.Start();
+            AutopilotRecruit.Start();
             AutopilotRaider.Resume();
             AutopilotRvr.StartByFile();
             var again = new HashSet<string>(resume ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
@@ -71,6 +72,7 @@ namespace DOL.GS.Autopilot
             PlayerSpeed.Stop();
             AutopilotBars.Stop();
             AutopilotRaider.StopAll();
+            AutopilotRecruit.Stop();
             AutopilotFight.StopAll();
             AutopilotRegen.Stop();
             AutopilotToons.Stop();
