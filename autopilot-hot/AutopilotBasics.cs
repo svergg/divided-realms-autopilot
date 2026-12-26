@@ -18,14 +18,14 @@ namespace DOL.GS.Autopilot
         /// <summary>Wanted group size, counting the player. /autopilot group 1-8</summary>
         public static int GroupTarget = 8;
 
-        private string[] Helpers => _p.Realm switch
+        private string[] Helpers => OnlyTrolls ? TrollClasses : _p.Realm switch
         {
             eRealm.Hibernia => new[] { "hero", "druid", "eldritch", "bard", "enchanter", "champion", "warden", "ranger" },
             eRealm.Albion => new[] { "armsman", "cleric", "wizard", "paladin", "mercenary", "sorcerer", "friar", "scout" },
             _ => new[] { "warrior", "healer", "runemaster", "shaman", "berserker", "spiritmaster", "thane", "hunter" },
         };
         private string[] ExtraHelpers => Helpers;
-        private string HealerClass => GroupTarget < 2 ? "off" : _p.Realm switch { eRealm.Hibernia => "druid", eRealm.Albion => "cleric", _ => "healer" };
+        private string HealerClass => GroupTarget < 2 ? "off" : OnlyTrolls ? "shaman" : _p.Realm switch { eRealm.Hibernia => "druid", eRealm.Albion => "cleric", _ => "healer" };
 
         private List<GameLiving> Members => _p.Group?.GetMembersInTheGroup().ToList() ?? new List<GameLiving> { _p };
         private bool FullGroup => Members.Count >= 7;
@@ -58,6 +58,7 @@ namespace DOL.GS.Autopilot
             if (GroupTarget < 2 || BotLeads || !_p.IsAlive || now < _nextGroupCall) return false;
             if (_p.Group != null && _p.Group.Leader != _p) return false;
             ReplaceDeadHelpers(now);
+            KeepTrollsOnly();
             int size = Members.Count;
             if (size >= GroupTarget) return false;
             // Seats kept for guild members (AutopilotCycle), as long as there are some to bring in.
@@ -68,7 +69,7 @@ namespace DOL.GS.Autopilot
                               .Select(b => ((eCharacterClass)b.CharacterClass.ID).ToString().ToLowerInvariant()).ToHashSet();
             string next = Helpers.FirstOrDefault(c => !have.Contains(c)) ?? Helpers[0];
             Say($"Calling a {next} ({size + 1} of {GroupTarget}).");
-            new SpawnTemporaryGroupBotCommandHandler().OnCommand(_p.Client, new[] { "&spawn", next });
+            CallHelper(next);
             return true;
         }
 

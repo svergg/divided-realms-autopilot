@@ -83,6 +83,9 @@ namespace DOL.GS.Autopilot
         {
             ["Bonedancer"] = ("guide build \"Bone Army levelling\" (Eden/Phoenix player guides)",
                 new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["Bone Army"] = 50, ["Suppression"] = 24, ["Darkness"] = 5 }),
+            // Both weapon lines count for every swing of a dual wielder: Axe and Left Axe at level, the rest in Parry.
+            ["Berserker"] = ("Axe and Left Axe",
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["Left Axe"] = 50, ["Axe"] = 50, ["Parry"] = 8 }),
             // Owner 2026-12-22 "animist ... bomber spec ... bomb heavy": the bombers are Arboreal Mastery spells, so
             // Arboreal Path 50 for the best bombers and main pet; the 1494 points at 50 leave Creeping 20 and Verdant 4.
             ["Animist"] = ("guide build \"Arboreal bomber\" (bomb heavy)",

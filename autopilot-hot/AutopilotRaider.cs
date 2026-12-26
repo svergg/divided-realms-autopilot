@@ -491,13 +491,14 @@ namespace DOL.GS.Autopilot
             int d = _p.GetDistanceTo(t);
             bool melee = MeleeClass();
             bool roof = Math.Abs(_p.Z - t.Z) > 600;      // on top of the building he is in (see LandingBy)
-            if (d > (melee ? 180 : 1400) || roof)
+            // A weapon reaches 128; from 150 away a Valkyrie swung at the air until the monster died (12/25 18:12).
+            if (d > (melee ? 115 : 1400) || roof)
             {
                 long at = Environment.TickCount64;
                 if (_farFrom != t) { _farFrom = t; _farSince = at; }
-                _nextJump = at + 3500;
-                if (at - _farSince > (roof ? 1500 : 5000)) { _farSince = at; GetNear(t, melee); }
-                else StepTowards(t, melee ? 90 : 1200);
+                _nextJump = at + (melee && !roof && d < 1000 ? 1300 : 3500);
+                if (at - _farSince > (roof ? 1500 : melee ? 2400 : 5000)) { _farSince = at; GetNear(t, melee); }
+                else StepTowards(t, melee ? 65 : 1200);
                 return;
             }
             _farFrom = null;
@@ -532,21 +533,21 @@ namespace DOL.GS.Autopilot
         private void GetNear(GameNPC t, bool melee, int most = 1100)
         {
             var to = Pos(t);
-            foreach (int r in melee ? new[] { 90 }.AsEnumerable() : new[] { 1100, 800, 500, 300 }.Where(x => x <= most))
+            foreach (int r in melee ? new[] { 65, 90 }.AsEnumerable() : new[] { 1100, 800, 500, 300 }.Where(x => x <= most))
                 for (int k = 0, first = Random.Shared.Next(12); k < 12; k++)
                 {
                     double a = Math.PI * 2 * (k + first) / 12;
                     var spot = SafeDestination(to + new System.Numerics.Vector3((float)Math.Cos(a) * r, (float)Math.Sin(a) * r, 0));
                     if (!spot.HasValue) continue;
                     float off = System.Numerics.Vector3.Distance(spot.Value, to);
-                    if (off > (melee ? 150 : 1350) || Math.Abs(spot.Value.Z - to.Z) > 350) continue;
+                    if (off > (melee ? 108 : 1350) || Math.Abs(spot.Value.Z - to.Z) > 350) continue;
                     PutAt(spot.Value.X, spot.Value.Y, spot.Value.Z, t);
                     return;
                 }
-            var friend = Members.OfType<GameBot>().Where(b => b.IsAlive && b.CurrentRegionID == t.CurrentRegionID && b.IsWithinRadius(t, melee ? 160 : 1300))
+            var friend = Members.OfType<GameBot>().Where(b => b.IsAlive && b.CurrentRegionID == t.CurrentRegionID && b.IsWithinRadius(t, melee ? 105 : 1300))
                 .OrderByDescending(b => b.GetDistanceTo(t)).FirstOrDefault();
             if (friend != null) PutAt(friend.X, friend.Y, friend.Z, t);
-            else PutAt(t.X + 120, t.Y, t.Z, t);
+            else PutAt(t.X + (melee ? 65 : 120), t.Y, t.Z, t);
         }
 
         private void PutAt(float x, float y, float z, GameObject face)

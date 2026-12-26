@@ -217,6 +217,9 @@ namespace DOL.GS.Autopilot
                 if (next == _fightLogged && next != null && now - _meterStart > 60000) MeterOn(next);
                 if (next == null || (burning == next && next.IsAlive)) return;
             }
+            if ((_p.IsMezzed || _p.IsStunned) && now >= _fightNextCast)
+                foreach (string free in new[] { "Berserker's Break", "Purify", "Glamour Shift" })
+                    if (FightCast(Named(free), _p)) { _fightNextCast = now + 500; return; }
             if ((_p.IsCasting && !holding) || _p.IsMezzed || _p.IsStunned || now < _fightNextCast) return;
             var pet = _p.ControlledBrain?.Body;
 
@@ -249,10 +252,11 @@ namespace DOL.GS.Autopilot
                 return;
             }
 
+            if (_p.InCombat && now >= _nextBig && BigMoves(t, now)) { _nextBig = now + 1200; if (!MeleeClass()) return; }
             if (MeleeClass())
             {
                 if (_p.IsWithinRadius(t, 250)) Melee();
-                if (_p.TargetInView && !_p.IsCasting && now >= _fightNextCast) InstantStrike(t, _p.GetDistanceTo(t));
+                if (_p.TargetInView && !_p.IsCasting && now >= _fightNextCast && !Strike(t, _p.GetDistanceTo(t))) InstantStrike(t, _p.GetDistanceTo(t));
                 return;
             }
             if (_p.IsMoving || !Settled)
@@ -283,6 +287,41 @@ namespace DOL.GS.Autopilot
         /// <summary>How many times its first hit a growing spell does on average: short on small monsters, near its cap on big ones.</summary>
         private static double Growth(Spell s, GameNPC t) => !IsRamping(s) ? 1
             : 1 + (t.MaxHealth > 20000 ? s.AmnesiaChance * 0.8 : Math.Min(s.AmnesiaChance, s.LifeDrainReturn * 1.5)) / 100.0;
+
+        private long _nextBig;
+        /// <summary>The instant abilities of the Champion and Master Levels. They cost nothing and the group gains from them, yet nobody
+        /// used them: heals when we are hurt, and the group's damage and defence against anything big.</summary>
+        private bool BigMoves(GameNPC t, long now)
+        {
+            var mine = UsableSpells().Where(x => x.spell.CastTime == 0 && x.spell.SpellType.ToString() == "MasterLevelAbility" && Ready(x.spell))
+                .GroupBy(x => x.spell.Name).ToDictionary(g => g.Key, g => g.First());
+            if (mine.Count == 0) return false;
+            bool Use(params string[] names)
+            {
+                foreach (string n in names) if (mine.TryGetValue(n, out var x) && FightCast(x, t)) return true;
+                return false;
+            }
+            bool OnSelf(string name)
+            {
+                if (!mine.TryGetValue(name, out var x)) return false;
+                var before = _p.TargetObject;
+                _p.TargetObject = _p;
+                bool ok = FightCast(x, _p);
+                _p.TargetObject = before;
+                return ok;
+            }
+            if (_p.HealthPercent < 35 && Use("Unyielding", "Holy Aegis")) return true;
+            if (_p.HealthPercent < 55 && (Use("Valhalla's Call") || OnSelf("Lay on Hands"))) return true;
+            var near = (_p.Group?.GetMembersInTheGroup() ?? new List<GameLiving> { _p }).Where(m => m.IsAlive && m.CurrentRegionID == _p.CurrentRegionID && _p.IsWithinRadius(m, 1400)).ToList();
+            double health = near.Count == 0 ? 100 : near.Average(m => m.HealthPercent);
+            if (health < 65 && Use("Mead Hall", "Grace of Avalon", "Rebirth Grove")) return true;
+            if (health < 80 && Use("Bolstering Battlecry")) return true;
+            bool big = (t.Level >= 60 || t is Keeps.GuardLord) && t.InCombat && t.HealthPercent > 20 && _p.IsWithinRadius(t, 1500);
+            if (!big) return false;
+            if (Use("Leadership", "Warhorn of Heimdall", "Guided Strike", "Banestrike", "Chaotic Power", "Banner of Camelot", "Warguard", "Resilient Will", "Demoralization", "Inexorable Defeat")) return true;
+            if (t.HealthPercent > 40 && Use("Excalibur")) return true;
+            return t.HealthPercent > 40 && _p.IsWithinRadius(t, 500) && Use("Ragnarok", "Wings of the Morrigan");
+        }
 
         /// <summary>A fighter's instant damage spells between the swings (a Valkyrie's Odin's Ram and Valhalla's Rage).</summary>
         private void InstantStrike(GameNPC t, int dist)

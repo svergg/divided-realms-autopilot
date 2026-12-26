@@ -76,7 +76,10 @@ namespace DOL.GS.Autopilot
             _target = null;
             Running = true;
             _timer.Start(TickMs);
-            StartCrews();
+            _roadRide = AutopilotQuester.IsOn(_p);
+            if (_roadRide) { AutopilotQuester.Settings(); _settleUntil = Environment.TickCount64 + 8000; }
+            _warRide = _roadRide || _warRide && AutopilotRaider.IsOn(_p);
+            if (!_roadRide) StartCrews();
         }
 
         public void Stop(string why)
@@ -150,11 +153,11 @@ namespace DOL.GS.Autopilot
                 // Pause for a minute instead of quitting; if nothing moves the character in that minute, carry on.
                 // Only movement reported by the game client counts (you pressing keys); the server repositioning the
                 // character (taxi sync, companion travel, knockbacks) doesn't.
-                bool clientMoving = _steed == null && !Traveling && _p.IsMoving && _p.CurrentSpeed > 0
+                bool clientMoving = _steed == null && !Traveling && !_onFoot && _p.IsMoving && _p.CurrentSpeed > 0
                                     && Environment.TickCount64 > _settleUntil + 2000; // leftover motion right after a dismount doesn't count
                 _clientMoveTicks = clientMoving ? _clientMoveTicks + 1 : 0;
                 if (!clientMoving && _steed == null) _footPos = Pos(_p);
-                if (_steed == null && _clientMoveTicks >= 3 && _footPos.HasValue && Vector3.Distance(_footPos.Value, Pos(_p)) > 0)
+                if (_steed == null && _clientMoveTicks >= (_roadRide ? 12 : 3) && !(_roadRide && _p.InCombat) && _footPos.HasValue && Vector3.Distance(_footPos.Value, Pos(_p)) > 0)
                 {
                     _footPos = Pos(_p);
                     _travelDest = null;
@@ -170,10 +173,10 @@ namespace DOL.GS.Autopilot
                     _travelDest = null;
                     _footPos = Pos(_p);
                     _settleUntil = Environment.TickCount64 + 1800;
-                    if (_p.IsSwimming) SwimHop();
+                    if (_p.IsSwimming && !_warRide) SwimHop();
                     else LogEvent(_p.Name, "Off the horse unexpectedly; carrying on on foot.");
                 }
-                else if (!Camping && _p.IsSwimming && Environment.TickCount64 - _lastWantMove < 5000) SwimHop();
+                else if (!Camping && !_warRide && _p.IsSwimming && Environment.TickCount64 - _lastWantMove < 5000) SwimHop();
 
                 UpdateTravel();
                 if (!Camping && UnstuckWatch()) return TickMs;
@@ -205,7 +208,7 @@ namespace DOL.GS.Autopilot
         private long _zoningSince;
         private long _nextOffMapNote;     // set while the person wants to stay in a house area (not used by default)
 
-        private short TravelSpeed(float distance) => (short)Math.Max(_warRide ? 600 : 300, (int)_p.MaxSpeedBase); // the horse keeps to your run speed
+        private short TravelSpeed(float distance) => (short)Math.Max(_roadRide ? 450 : _warRide ? 600 : 300, (int)_p.MaxSpeedBase); // the horse keeps to your run speed
 
         /// <summary>Owner: "get rid of the horse". Without it, trips are hops: the player and the whole group move together.</summary>
         public static bool HorseOn = false;
@@ -473,6 +476,8 @@ namespace DOL.GS.Autopilot
         private bool TravelGround(Vector3 dest)
         {
             _swimGoal = dest;
+            if (_roadRide && WaitForGuide()) return true;
+            if (_roadRide) _beyond = null;
             NoteWantMove();
             var safe = SafeDestination(dest);
             if (!safe.HasValue)
@@ -485,6 +490,8 @@ namespace DOL.GS.Autopilot
                 return false;
             }
             dest = safe.Value;
+            float dryLen = 0;
+            var dry = _roadRide ? DryRoute(Pos(_p), dest, out dryLen) : null;
             // In a lake or river: swim to dry land first (toward where he's going), then plan from there.
             // A trail he has walked successfully before beats a fresh plan.
             // Ride only on the walkable map, like the realm's own bots: inside one zone along a full navmesh path;
@@ -493,7 +500,7 @@ namespace DOL.GS.Autopilot
             var region = _p.CurrentRegion;
             var zoneHere = region?.GetZone(_p.X, _p.Y);
             var zoneDest = region?.GetZone((int)dest.X, (int)dest.Y);
-            if (zoneHere != null && zoneDest != null && zoneHere != zoneDest)
+            if (dry == null && zoneHere != null && zoneDest != null && zoneHere != zoneDest)
             {
                 var nav = PathfindingProvider.Instance;
                 if (!AutonomousZoneItinerary.TryNextStep(region, zoneHere, zoneDest, Pos(_p), dest, nav, out var step))
@@ -502,7 +509,8 @@ namespace DOL.GS.Autopilot
                     return false;
                 }
                 // At the crossing: step over the border (a few dozen units), then carry on from the other side.
-                if (Vector2.Distance(new Vector2(_p.X, _p.Y), new Vector2(step.Inside.X, step.Inside.Y)) < 200)
+                if (_roadRide) _beyond = step.Outside;       // straight over the border on the horse
+                else if (Vector2.Distance(new Vector2(_p.X, _p.Y), new Vector2(step.Inside.X, step.Inside.Y)) < 200)
                 {
                     CleanupSteed();
                     _travelDest = null;
@@ -515,8 +523,8 @@ namespace DOL.GS.Autopilot
                 }
                 dest = step.Inside; // ride to the crossing first
             }
-            List<Vector3> lead = null;
-            if (!RideableRoute(Pos(_p), dest, out string noRide))
+            List<Vector3> lead = dry;
+            if (dry == null && !RideableRoute(Pos(_p), dest, out string noRide))
             {
                 // Often he's just standing a little off the walkable map (a rock, a slope, a ledge, shallow water),
                 // so the pathfinder can't start. Start from the nearest walkable spot instead and step onto it first.
@@ -536,16 +544,17 @@ namespace DOL.GS.Autopilot
                 }
             }
             if (!HorseOn && !_warRide) return HopTo(dest);
-            if (!Mount()) return false;
+            bool led = _roadRide && TakeGuide(dest);
+            if (!led && !Mount()) return false;
             _travelDest = dest;
             _travelStarted = Environment.TickCount64;
             // Taxi horses get no pathfinding from the server (it walks them in a straight line), so steer this one
             // ourselves along the navmesh path, node by node, the way the bots' own movement follows it.
-            _route = lead ?? PlanRoute(Pos(_steed), dest);
+            _route = lead ?? PlanRoute(led ? Pos(_p) : Pos(_steed), dest);
             _routeIndex = 0;
             _nodeRetries = 0;
-            if (Vector3.Distance(Pos(_p), dest) > 1500 && Environment.TickCount64 > _nextRouteLog) { _nextRouteLog = Environment.TickCount64 + 20000; LogEvent(_p.Name, $"Route to ({(int)dest.X},{(int)dest.Y}): {_route.Count} corners, {(int)Vector3.Distance(Pos(_p), dest)} away."); }
-            _routeSpeed = TravelSpeed(Vector3.Distance(Pos(_steed), dest));
+            if (Vector3.Distance(Pos(_p), dest) > 1500 && Environment.TickCount64 > _nextRouteLog) { _nextRouteLog = Environment.TickCount64 + 20000; LogEvent(_p.Name, $"{(_roadRide ? State + ". " : "")}Route to ({(int)dest.X},{(int)dest.Y}): {_route.Count} corners, {(int)Vector3.Distance(Pos(_p), dest)} away{(dry != null ? $", {(int)dryLen} by dry land" : _roadRide ? ", no dry way" : "")}."); }
+            _routeSpeed = TravelSpeed(Vector3.Distance(Pos(_p), dest));
             if (_warRide) StartRide(); else NextRouteNode();
             return true;
         }
@@ -554,12 +563,22 @@ namespace DOL.GS.Autopilot
         // at once, as the stable horses do: needless bends taken out, a point every 350 or so at the height of the ground.
         private Vector3? _beyond;       // a point just over the border to end the ride at, without getting off
         private bool _wholeRide;
+        private GameLiving _tankFor;
+        private long _tankSince;
+        private Vector2 _horseAt;
+        private long _horseSince;
+        /// <summary>He goes everywhere on the ground: one smooth ride from here to there, never a hop.</summary>
+        private bool _roadRide;
 
         private void StartRide()
         {
             var nav = PathfindingProvider.Instance;
-            var zone = _p.CurrentRegion.GetZone(_steed.X, _steed.Y);
-            var start = Pos(_steed);
+            GameNPC mover = _guide != null ? _guide : _steed;
+            var zone = _p.CurrentRegion.GetZone(_p.X, _p.Y);
+            var start = _guide != null ? Pos(_p) : Pos(_steed);
+            var region = _p.CurrentRegion;
+            Zone At(Vector3 v) => region.GetZone((int)v.X, (int)v.Y) ?? zone;
+            bool Clear(Vector3 a, Vector3 b) { var z = At(a); return z == At(b) && nav.HasLineOfSight(z, a, b, _roadRide ? DryFilters : nav.DefaultFilters); }
             var bends = new List<Vector3> { start };
             foreach (var p in _route) if (Vector3.Distance(p, bends[^1]) > 25) bends.Add(p);
             var kept = new List<Vector3> { start };
@@ -568,20 +587,38 @@ namespace DOL.GS.Autopilot
                 int best = i + 1;
                 for (int j = i + 2; j < bends.Count && j <= i + 14 && Vector2.Distance(new(bends[i].X, bends[i].Y), new(bends[j].X, bends[j].Y)) < 1600; j++)
                 {
-                    if (!nav.HasLineOfSight(zone, bends[i], bends[j], nav.DefaultFilters)) break;
+                    if (!Clear(bends[i], bends[j])) break;
                     best = j;
                 }
                 kept.Add(bends[best]);
                 i = best;
             }
+            // Bends are ridden as a curve, where there is room for one.
+            var round = new List<Vector3> { kept[0] };
+            for (int i = 1; i < kept.Count - 1; i++)
+            {
+                float before = Vector3.Distance(kept[i - 1], kept[i]), after = Vector3.Distance(kept[i], kept[i + 1]);
+                float cut = Math.Min(150, Math.Min(before, after) / 2.5f);
+                var into = Vector3.Lerp(kept[i], kept[i - 1], cut / Math.Max(1, before));
+                var from = Vector3.Lerp(kept[i], kept[i + 1], cut / Math.Max(1, after));
+                if (cut > 40 && Clear(into, from))
+                {
+                    var middle = Vector3.Lerp(Vector3.Lerp(into, from, 0.5f), kept[i], 0.5f);
+                    round.Add(into); round.Add(middle); round.Add(from);
+                }
+                else round.Add(kept[i]);
+            }
+            if (kept.Count > 1) round.Add(kept[^1]);
+            kept = round;
             var points = new List<Vector3>();
             for (int i = 1; i < kept.Count; i++)
             {
                 var a = kept[i - 1]; var b = kept[i];
-                int parts = Math.Max(1, (int)(Vector3.Distance(a, b) / 350));
+                int parts = Math.Max(1, (int)(Vector3.Distance(a, b) / 220));
                 for (int k = 1; k < parts; k++)
                 {
                     var m = Vector3.Lerp(a, b, k / (float)parts);
+                    zone = At(m);
                     if (nav.GetClosestPoint(zone, m, 40, 40, 300, nav.DefaultFilters) is { } ground && Math.Abs(ground.Z - m.Z) <= 300 && nav.GetClosestPoint(zone, ground, 4, 4, 30, nav.DefaultFilters) != null && AutonomousZoneItinerary.HasCompleteCorridor(nav, zone, a, ground)) m.Z = ground.Z;
                     points.Add(m);
                 }
@@ -597,17 +634,21 @@ namespace DOL.GS.Autopilot
             }
             if (first == null) { _travelDest = null; return; }
             last.WaitTime = 36000;                  // a taxi leaves the world at the end of its way; this one waits for us
-            _steed.MaxSpeedBase = _routeSpeed;
-            _steed.CurrentPathPoint = first;
-            _steed.MoveOnPath(_routeSpeed);
+            if (_guide == null) _steed.MaxSpeedBase = _routeSpeed;
+            mover.CurrentPathPoint = first;
+            mover.MoveOnPath(_routeSpeed);
             _travelDest = points[^1];
             _wholeRide = true;
+            _horseAt = new(mover.X, mover.Y); _horseSince = Environment.TickCount64;
         }
 
         private bool Traveling => _travelDest.HasValue;
 
         private void UpdateTravel()
         {
+            if (_guide != null && (!_travelDest.HasValue || _steed != null)) LetGuideGo();
+            if (_guide != null) { NoteWantMove(); GuideThink(); return; }
+            SkaldStands();
             if (!_travelDest.HasValue || _steed == null) return;
             NoteWantMove();
             if (_wholeRide)
@@ -615,7 +656,12 @@ namespace DOL.GS.Autopilot
                 long riding = Environment.TickCount64 - _travelStarted;
                 NoteTrail(Pos(_steed));
                 float left = Vector2.Distance(new(_steed.X, _steed.Y), new(_travelDest.Value.X, _travelDest.Value.Y));
-                if (left < 60 || !_steed.IsMoving && riding > 2000 || riding > 600000) { _travelDest = null; _route = null; _wholeRide = false; }
+                // At every point of the way the horse counts as standing for a moment. Only when it stays on the spot has it stopped (12/25 18:38:
+                // the ride was thrown away and begun again every 2 seconds).
+                if (Vector2.Distance(new(_steed.X, _steed.Y), _horseAt) > 15) { _horseAt = new(_steed.X, _steed.Y); _horseSince = Environment.TickCount64; }
+                bool stopped = riding > 2000 && !_steed.IsMoving && Environment.TickCount64 - _horseSince > 1800;
+                if (stopped && left >= 60) LogEvent(_p.Name, $"The ride stopped {(int)left} short at ({_steed.X},{_steed.Y},{_steed.Z}) after {riding / 1000}s.");
+                if (left < 60 || stopped || riding > 600000) { _travelDest = null; _route = null; _wholeRide = false; }
                 return;
             }
             // Safety net: never let the horse carry him over a zone border or off the map (the server removes a
@@ -692,7 +738,7 @@ namespace DOL.GS.Autopilot
         private void StallWatch()
         {
             long now = Environment.TickCount64;
-            if (_busyAt == 0 || _p.Experience != _busyXp || _waveNo != _busyWave || !_p.IsAlive) { _busyAt = now; _busyXp = _p.Experience; _busyWave = _waveNo; return; }
+            if (_busyAt == 0 || _p.Experience != _busyXp || _waveNo != _busyWave || !_p.IsAlive || Traveling) { _busyAt = now; _busyXp = _p.Experience; _busyWave = _waveNo; return; }
             if (now - _busyAt < 120000) return;
             _busyAt = now;
             LogEvent(_p.Name, $"STALLED 2 minutes at level {_p.Level}: state \"{State}\", target {_target?.Name ?? "-"}, combat {_p.InCombat}, casting {_p.IsCasting}, moving {_p.IsMoving}, sitting {_p.IsSitting}, mana {_p.ManaPercent}%, wave left {_wave.Count}. Resetting.");
@@ -723,7 +769,7 @@ namespace DOL.GS.Autopilot
             // 1. Pets first (on foot).
             if (pet == null || !pet.IsAlive)
             {
-                if (!_p.InCombat && !_p.IsCasting && Environment.TickCount64 - _lastSummonTry > 9000)
+                if (!_p.InCombat && !_p.IsCasting && Environment.TickCount64 - _lastSummonTry > 9000 && UsableSpells().Any(x => IsPetSpell(x.spell)))
                 {
                     _lastSummonTry = Environment.TickCount64;
                     if (Traveling || _steed != null) Dismount();
@@ -769,8 +815,9 @@ namespace DOL.GS.Autopilot
             // 2. Rest.
             if (!_p.InCombat)
             {
-                bool low = _p.HealthPercent < 40 || _p.ManaPercent < 25 || (pet != null && pet.HealthPercent < 35);
-                bool full = _p.HealthPercent >= 80 && _p.ManaPercent >= 75 && (pet == null || pet.HealthPercent >= 75);
+                bool power = _p.MaxMana > 10;       // a Berserker has none to wait for
+                bool low = _p.HealthPercent < 40 || power && _p.ManaPercent < 25 || (pet != null && pet.HealthPercent < 35);
+                bool full = _p.HealthPercent >= 80 && (!power || _p.ManaPercent >= 75) && (pet == null || pet.HealthPercent >= 75);
                 if (low) _resting = true;
                 if (_resting && !full)
                 {
@@ -838,6 +885,7 @@ namespace DOL.GS.Autopilot
             if (_target != null) { Fight(pet); return; }
 
             // 4. Wander the hunting ground (mounted).
+            if (_roadRide && !Traveling && Vector2.Distance(new(_anchor.X, _anchor.Y), new(_p.X, _p.Y)) > 4000) { _anchor = Pos(_p); _radius = 1800; }
             State = "looking for monsters";
             if (!Traveling && Environment.TickCount64 > _nextWanderAt)
             {
@@ -857,7 +905,21 @@ namespace DOL.GS.Autopilot
             bool melee = MeleeClass();
             int reach = melee ? 125 : 1300;
             FightReport(melee);
-            KeepGroupFighting();
+            if (!_roadRide || _p.IsWithinRadius(_target, 1500)) KeepGroupFighting();
+            if (_roadRide && !_p.IsWithinRadius(_target, reach) && (_steed != null || !_p.IsWithinRadius(_target, melee ? (_onFoot && _target.InCombat ? 1000 : 380) : 1600)))
+            {
+                // Close by, the tank brings him to us.
+                if (_steed == null && !_target.InCombat && Members.Count > 1 && _p.IsWithinRadius(_target, 1500) && !_p.InCombat)
+                {
+                    if (_tankFor != _target) { _tankFor = _target; _tankSince = Environment.TickCount64; }
+                    if (Environment.TickCount64 - _tankSince < 15000) { if (_guide != null || Traveling) { LetGuideGo(); _travelDest = null; } return; }
+                }
+                // Up to him on the horse, over the ground, and off it only when we are there.
+                if (!_target.InCombat) _fightSince = Environment.TickCount64;
+                if (!Traveling || Vector3.Distance(TripGoal, Pos(_target)) > Math.Max(120, _p.GetDistanceTo(_target) / 4))
+                    if (!Travel(Pos(_target))) { if (_steed != null && _p.IsWithinRadius(_target, 500)) Dismount(); else _target = null; }
+                return;
+            }
             if (!_p.IsWithinRadius(_target, reach))
             {
                 // Still far off and nobody fighting it yet: ride closer first.
@@ -1210,6 +1272,17 @@ namespace DOL.GS.Commands
                     if (current != null && current.Running) current.Stop("going to war.");
                     AutopilotRaider.Command(p, val is null or "" or "on" or "keeps" ? "rvr" : val is "hunt" or "all" or "size" ? "rvr-" + val : val is "off" or "skip" or "status" ? val : "help", args.Length > 3 ? args[3].ToLowerInvariant() : null);
                     break;
+                case "quester":
+                    if (val == "on" && AutopilotRaider.IsOn(p)) AutopilotRaider.Command(p, "off", null);
+                    Tell(AutopilotQuester.Command(p, val));
+                    break;
+                case "skald":
+                    if (val is "on" or "off") AutopilotSession.FollowSkald = val == "on";
+                    Tell(current?.SkaldNow() ?? "Turn the autopilot on first.");
+                    break;
+                case "trolls":
+                    Tell(AutopilotSession.Trolls(p, val));
+                    break;
                 case "recruit":
                     Tell(AutopilotRecruit.Command(p, val));
                     break;
@@ -1237,6 +1310,7 @@ namespace DOL.GS.Commands
                     AutopilotRaid.Command(p, val);
                     break;
                 case "off":
+                    AutopilotQuester.Off(p);
                     if (AutopilotRaider.IsOn(p)) { AutopilotRaider.Command(p, "off", null); break; }
                     if (current != null && current.Running) current.Stop("as you asked.");
                     else Tell("It's not running.");

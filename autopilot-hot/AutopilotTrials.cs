@@ -161,6 +161,7 @@ namespace DOL.GS.Autopilot
             return true;
         }
 
+        private GameObject _reentered;
         private void TrialStep()
         {
             long now = Environment.TickCount64;
@@ -180,6 +181,16 @@ namespace DOL.GS.Autopilot
                         return;
                     }
                     if (_trialAt.CurrentRegionID != _p.CurrentRegionID && AutopilotRaid.SendHome(_p)) { _legSince = now; _nextJump = now + 4000; return; }
+                    // Inside the same region the client sometimes sets us down on the roof, 2500 above the starter, however often we try
+                    // (3.6, 3.7 and 3.9, 12/25). Coming in from another region it never does: out and in again, once.
+                    if (_jumps >= 4 && _reentered != _trialAt && _trialAt.CurrentRegionID == _p.CurrentRegionID && now >= _nextJump && !_p.InCombat)
+                    {
+                        LogEvent(_p.Name, $"Raider: {_p.Z - _trialAt.Z} above {TrialName(_trialAt)} after {_jumps} tries; out of the region and in again.");
+                        if (AutopilotRaid.SendHome(_p)) { _legSince = now; _nextJump = now + 4000; return; }
+                        _reentered = _trialAt; _legSince = now; _jumps = 0; _nextJump = now + 8000;
+                        _p.MoveToBind();
+                        return;
+                    }
                     if (_jumps >= 9) { TrialFail("I couldn't get there"); return; }
                     if (now < _nextJump) return;
                     _nextJump = now + (_trialAt.CurrentRegionID == _p.CurrentRegionID ? 4000 : 8000);

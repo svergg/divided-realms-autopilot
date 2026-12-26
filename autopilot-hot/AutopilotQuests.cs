@@ -131,12 +131,33 @@ namespace DOL.GS.Autopilot
             catch { }
         }
 
+        private readonly Dictionary<int, (string name, int step)> _openQuests = new();
+        /// <summary>What he took, moved on with and finished, for the log; and an offer he already took is no offer any more.</summary>
+        private void NoteQuests()
+        {
+            var active = _p.GetActiveDataQuests();
+            if (_offer is { } had && active.Any(a => a.ID == had.quest.ID)) { LogEvent(_p.Name, $"Quest accepted: {had.quest.Name}."); _offer = null; }
+            foreach (var q in active)
+            {
+                if (!_openQuests.TryGetValue(q.ID, out var known) || known.step != q.Step)
+                    LogEvent(_p.Name, $"Quest \"{q.Name}\" step {q.Step}: {q.StepType} {q.TargetName}.");
+                _openQuests[q.ID] = (q.Name, q.Step);
+            }
+            foreach (var gone in _openQuests.Keys.Where(id => active.All(a => a.ID != id)).ToList())
+            {
+                LogEvent(_p.Name, $"QUEST DONE: {_openQuests[gone].name}. Level {_p.Level}.");
+                _openQuests.Remove(gone);
+            }
+        }
+
         /// <summary>One quest decision. True when the quest layer used this tick.</summary>
         private bool QuestThink()
         {
             LoadSkips();
             if (!QuestsEnabled) return false;
             EnsureQuestCache();
+            NoteQuests();
+            if (ShopThink()) return true;
 
             // 1. Work on quests already in the journal.
             foreach (var q in _p.GetActiveDataQuests().OrderBy(q => q.Step))
@@ -244,13 +265,13 @@ namespace DOL.GS.Autopilot
             var (npc, dq) = _offer.Value;
             _goQuestId = dq.ID;
             if (npc.ObjectState != GameObject.eObjectState.Active) { _offer = null; return false; }
-            if (Environment.TickCount64 - _offerSince > 4 * 60000)
+            if (_p.GetActiveDataQuests().Any(a => a.ID == dq.ID)) { Say($"Quest accepted: {dq.Name}."); _offer = null; return false; }
+            if (Environment.TickCount64 - _offerSince > (_roadRide ? 10 : 4) * 60000)
             {
                 Skip(dq.ID, 3600, $"Couldn't reach {npc.Name} for \"{dq.Name}\"; skipping it for an hour.");
                 _offer = null;
                 return false;
             }
-            if (_p.GetActiveDataQuests().Any(a => a.ID == dq.ID)) { Say($"Quest accepted: {dq.Name}."); _offer = null; return false; }
             QuestState = "getting quest " + dq.Name;
             State = QuestState;
             if (!GoTo(npc)) return true;
@@ -430,7 +451,7 @@ namespace DOL.GS.Autopilot
                         // The NPC may hand it out again, or the step is really a conversation.
                         npc.Interact(_p);
                         if (_talkQuestId != q.ID) { _talkQuestId = q.ID; _talkStage = 0; }
-                        if (++_talkStage > 3) { Skip(q.ID, 900, $"\"{q.Name}\": I don't have the item {npc.Name} wants; skipping it for now."); return false; }
+                        if (++_talkStage > 3) { Skip(q.ID, q.DBDataQuest.MaxLevel > 0 && q.DBDataQuest.MaxLevel < _p.Level ? 43200 : 1800, $"\"{q.Name}\": I don't have the item {npc.Name} wants; skipping it for now."); return false; }
                         return true;
                     }
                     int stepBefore = q.Step;

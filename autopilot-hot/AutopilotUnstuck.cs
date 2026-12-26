@@ -60,8 +60,8 @@ namespace DOL.GS.Autopilot
             }
             if (_stuckLevel == 2 && hasNav)
             {
-                var ground = nav.GetClosestPoint(zone, here, 2000, 2000, 3000, nav.DefaultFilters)
-                             ?? nav.GetRandomPoint(zone, _anchor, 1500, nav.DefaultFilters);
+                var ground = (_roadRide ? nav.GetClosestPoint(zone, here, 300, 300, 300, nav.DefaultFilters) : nav.GetClosestPoint(zone, here, 2000, 2000, 3000, nav.DefaultFilters))
+                             ?? (_roadRide ? null : nav.GetRandomPoint(zone, _anchor, 1500, nav.DefaultFilters));
                 if (ground.HasValue)
                 {
                     CleanupSteed();

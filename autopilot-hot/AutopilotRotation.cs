@@ -331,9 +331,13 @@ namespace DOL.GS.Autopilot
             }
             if (_p.styleComponent.NextCombatStyle != null || _p.EndurancePercent < 15 || _p.ActiveWeapon == null) return;
             var last = _p.attackComponent.attackAction?.LastAttackData;
-            var style = _p.GetAllUsableSkills().Select(e => e.Item1).OfType<Style>()
-                .Where(s => StyleProcessor.CanUseStyle(last, _p, s, _p.ActiveWeapon))
-                .OrderByDescending(s => s.Level).FirstOrDefault();
+            // By what it does, not by its level: Razor Edge (39) hits for less than Whirling Spear (34). A style that opens a stronger
+            // one counts as the mean of the two.
+            var styles = _p.GetAllUsableSkills().Select(e => e.Item1).OfType<Style>().ToList();
+            double After(Style s) => styles.Where(f => f.OpeningRequirementType == Style.eOpening.Offensive
+                && f.AttackResultRequirement == Style.eAttackResultRequirement.Style && f.OpeningRequirementValue == s.ID).Select(f => f.GrowthRate).DefaultIfEmpty(0).Max();
+            var style = styles.Where(s => StyleProcessor.CanUseStyle(last, _p, s, _p.ActiveWeapon))
+                .OrderByDescending(s => Math.Max(s.GrowthRate, (s.GrowthRate + After(s)) / 2)).ThenByDescending(s => s.SpecLevelRequirement).FirstOrDefault();
             if (style != null) _p.styleComponent.NextCombatStyle = style;
         }
 

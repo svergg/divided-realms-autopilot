@@ -574,16 +574,17 @@ namespace DOL.GS.Autopilot
         {
             if (t == null || _p.IsCasting) return;
             long now = Environment.TickCount64;
-            int d = _p.GetDistanceTo(t), reach = MeleeClass() ? 180 : 1450;
+            bool blade = MeleeClass();
+            int d = _p.GetDistanceTo(t), reach = blade ? 115 : 1450;
             // On another floor (he stood right under the lord of Dun Crauchon and did nothing, 12/25 11:00): up the stairs to him.
             if (Math.Abs(t.Z - _p.Z) > 150 && !(_steed == null && _p.TargetObject == t && _p.TargetInView && HasClearView(t)))
             {
                 if (!RideTo(Pos(t), MeleeClass() ? 100 : 350, true)) { if (t is not GuardLord) SkipFor("t" + t.Name, 1); WarStopRiding(); }
                 return;
             }
-            if (d > reach || _steed != null && d > reach - 300)
+            if (d > reach || !blade && _steed != null && d > reach - 300)
             {
-                if (!RideTo(Pos(t), reach - 250)) { SkipFor("t" + t.Name, 2); WarStop(); Select(null); }
+                if (!RideTo(Pos(t), blade ? 65 : reach - 250, blade)) { SkipFor("t" + t.Name, 2); WarStop(); Select(null); }
                 return;
             }
             if (_steed != null)
@@ -684,6 +685,8 @@ namespace DOL.GS.Autopilot
             }
             if (best == null) return false;
             Select(best);
+            // A fighter goes to him when he is near; from the door she would only watch the others.
+            if (!chase && MeleeClass() && _p.IsWithinRadius(best, 600) && Math.Abs(best.Z - _p.Z) < 90) chase = true;
             // Chosen, but the game client lost the target or can't see it: he stood by the door doing nothing (12/25 12:49). Pick it
             // again; after a few seconds somebody else, or the door.
             if (chase || _steed != null || _p.TargetInView || _p.IsMoving || clock < _settleUntil) _blindOn = null;

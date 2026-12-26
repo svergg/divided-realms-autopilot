@@ -82,7 +82,7 @@ namespace DOL.GS.Autopilot
             }
 
             Say($"Calling a {HealerClass} to keep you alive.");
-            new SpawnTemporaryGroupBotCommandHandler().OnCommand(_p.Client, new[] { "&spawn", HealerClass });
+            CallHelper(HealerClass);
             _healerMissingSince = Environment.TickCount64; // wait a minute before trying again
             return true;
         }
